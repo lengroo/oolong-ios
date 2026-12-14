@@ -16,15 +16,12 @@
 | 登录 | `c/s/login`（账号密码 + 图形验证） | 粘贴 BDUSS / STOKEN | 改为凭据导入 |
 | 界面 | Compose + Material 3 + Haze | SwiftUI：逛吧 / 帖子列表 / 帖子详情 / 回复 / 我的 | 核心链路 |
 
-### 没有照搬的部分
+### 还没搬的部分（原版有）
 
-上面那些接口在后续版本里都补齐了（消息、签到、点赞收藏、关注吧、搜索、图片上传、视频、
-吧务、多账号、个性化 feed），状态与实测记录见 `MIGRATION.md`。真正没搬的是和 Android
-平台绑定的东西：
-
-- Room 本地库与 migration → 换成 SQLite 缓存（`CacheStore`）和离线帖库（`OfflineStore`）。
-- WorkManager 后台任务 → 换成 BGTaskScheduler（`BackgroundSigner`）。
-- Lottie / 模糊 / 动态取色 → 换成 SwiftUI 动画、system material 和固定的主题色。
+Room 本地库与迁移、WorkManager 后台任务、消息中心（`c/s/msg`）、签到（`c/c/forum/sign`、`msign`）、
+点赞/收藏（`opAgree`、`addstore`）、关注吧列表（`getforumlist`）、搜索（`mo/q/search/*`）、
+图片上传（`c/s/uploadPicture`）、视频播放、吧务管理、多账号切换、个性化首页（feed 布局
+`page_data`，字段 126）、Lottie/模糊/动态取色等视觉细节。
 
 ## 二、协议移植的关键点
 
@@ -79,11 +76,11 @@ pb ok: posts 4 thread 1
 
 ## 四、怎么出 ipa
 
-1. 推成 GitHub 仓库 → Actions 的 `macos-15` 跑 `.github/workflows/ios.yml`，
+1. 推成 GitHub 仓库 → Actions 的 `macos-14` 跑 `.github/workflows/ios.yml`，
    产出未签名 `Oolong-unsigned.ipa`（artifact）。
 2. 或有 Mac：`brew install xcodegen && ./scripts/build_ipa.sh`。
 3. 手机上重签：`./scripts/sign_ipa.sh Oolong-unsigned.ipa cert.p12 密码 app.mobileprovision`，
-   然后 TrollStore / 证书 OTA 安装（用法见脚本开头的注释）。
+   然后 TrollStore / 证书 OTA 安装（见 `/root/workspace/ipa-sign/README.md`）。
 
 ## 五、继续搬的顺序建议
 

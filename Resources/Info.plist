@@ -94,13 +94,6 @@
                 <key>NSIncludesSubdomains</key>
                 <true/>
             </dict>
-            <key>bcebos.com</key>
-            <dict>
-                <key>NSExceptionAllowsInsecureHTTPLoads</key>
-                <true/>
-                <key>NSIncludesSubdomains</key>
-                <true/>
-            </dict>
         </dict>
         <key>NSAllowsLocalNetworking</key>
         <true/>

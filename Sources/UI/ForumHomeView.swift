@@ -1,4 +1,3 @@
-import CryptoKit
 import SwiftUI
 
 /// The home tab: a search field, the forums the account follows as a two-column
@@ -525,23 +524,14 @@ struct ForumHomeView: View {
     private func checkClipboard() {
         guard settings.clipboardLinks else { return }
         guard let text = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty else { return }
-        // Only a fingerprint of what was looked at is remembered: the clipboard can hold a
-        // password or a verification code, and the text itself must not ride a UserDefaults
-        // backup just because it happened to be copied.
-        let fingerprint = Self.clipboardFingerprint(text)
-        guard fingerprint != settings.lastClipboardLink else { return }
-        settings.lastClipboardLink = fingerprint
+              !text.isEmpty,
+              text != settings.lastClipboardLink else { return }
+        settings.lastClipboardLink = text
         let pattern = #"https?://[^\s]*tieba\.baidu\.com[^\s]*|tieba://[^\s]*|oolong://[^\s]*"#
         guard let range = text.range(of: pattern, options: .regularExpression),
               let url = URL(string: String(text[range])),
               let link = DeepLink.parse(url) else { return }
         clipboardLink = link
-    }
-
-    private static func clipboardFingerprint(_ text: String) -> String {
-        let digest = SHA256.hash(data: Data(text.utf8))
-        return String(digest.map { String(format: "%02x", $0) }.joined().prefix(32))
     }
 
     /// Re-reads 最近逛过 and fills in any missing avatar from the followed
