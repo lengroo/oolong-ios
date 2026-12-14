@@ -828,7 +828,7 @@ struct ExploreView: View {
                     .frame(width: 24, alignment: .leading)
                 AvatarView(url: URL(string: forum.avatar), name: forum.name, size: 40, roundedRect: true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(forum.name)吧")
+                    Text("\(forum.name.bidiIsolated)吧")
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     Text([forum.score, "\(forum.members.abbreviated)成员"].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -1044,7 +1044,7 @@ struct ExploreRow: View {
                         if let avatarURL = URL(string: thread.forumAvatar) {
                             AvatarView(url: avatarURL, name: thread.forumName, size: 20, roundedRect: true)
                         }
-                        Text("\(thread.forumName)吧")
+                        Text("\(thread.forumName.bidiIsolated)吧")
                             .font(.system(size: 13, weight: .medium))
                             .lineLimit(1)
                     }

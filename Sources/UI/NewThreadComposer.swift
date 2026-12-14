@@ -57,7 +57,7 @@ struct NewThreadComposer: View {
                 TextField("标题", text: $title)
                     .font(.headline)
                     .padding(.horizontal)
-                Text("发到 \(forumName)吧")
+                Text("发到 \(forumName.bidiIsolated)吧")
                     .font(.caption)
                     .foregroundStyle(OolongTheme.secondaryText)
                     .padding(.horizontal)

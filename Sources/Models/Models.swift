@@ -54,9 +54,9 @@ struct TiebaUser: Identifiable, Hashable {
         let shown = nameShow.isEmpty ? name : nameShow
         if SettingsStore.shared.showBothUsernameAndNickname,
            !nameShow.isEmpty, !name.isEmpty, nameShow != name {
-            return "\(nameShow)（\(name)）"
+            return "\(nameShow.bidiIsolated)（\(name.bidiIsolated)）"
         }
-        return shown
+        return shown.bidiIsolated
     }
 
     static func portraitURL(_ portrait: String) -> URL? {

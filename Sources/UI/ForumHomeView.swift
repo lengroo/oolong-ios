@@ -170,7 +170,7 @@ struct ForumHomeView: View {
                 }
             }
             .confirmationDialog(
-                "取消关注\(confirmUnfollow?.name ?? "")吧？",
+                "取消关注\(confirmUnfollow?.name.bidiIsolated ?? "")吧？",
                 isPresented: Binding(get: { confirmUnfollow != nil }, set: { if !$0 { confirmUnfollow = nil } })
             ) {
                 Button("取消关注", role: .destructive) {
@@ -179,7 +179,7 @@ struct ForumHomeView: View {
                 Button("再想想", role: .cancel) { confirmUnfollow = nil }
             }
             .confirmationDialog(
-                contextForum.map { "\($0.name)吧" } ?? "",
+                contextForum.map { "\($0.name.bidiIsolated)吧" } ?? "",
                 isPresented: Binding(get: { contextForum != nil }, set: { if !$0 { contextForum = nil } })
             ) {
                 if let forum = contextForum {

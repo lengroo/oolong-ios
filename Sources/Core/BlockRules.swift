@@ -1,30 +1,70 @@
 import Foundation
 
 /// One keyword block rule, the minimal form of upstream's BlockRules engine: a word or phrase
-/// that hides threads whose title or preview contains it. Upstream's engine also has user, level,
-/// forum, IP and content-kind conditions, scopes and allow-exceptions; this port only carries the
+/// that hides threads whose title or preview contains it. A rule can hold several alternative
+/// values, any one of which matches, so one rule covers several keywords; spaces inside a
+/// value are words that must all be there. Upstream's engine also has user, level, forum, IP
+/// and content-kind conditions, scopes and allow-exceptions; this port only carries the
 /// keyword condition, which is the one the 屏蔽 page exposes. A rule with an expiry is a 防剧透
 /// rule: it stops matching once the date passes.
 struct BlockRule: Codable, Identifiable, Hashable {
     var id: UUID
+    /// The first value; `alternatives` are the rest, in order.
     var keyword: String
+    var alternatives: [String]
     var enabled: Bool
     var createdAt: Date
     /// Nil means the rule never expires; a date is the 防剧透 7-day expiry.
     var expiresAt: Date?
 
-    init(keyword: String, expiresAt: Date? = nil) {
+    init(keyword: String, alternatives: [String] = [], expiresAt: Date? = nil) {
         self.id = UUID()
         self.keyword = keyword
+        self.alternatives = alternatives
         self.enabled = true
         self.createdAt = Date()
         self.expiresAt = expiresAt
     }
 
+    /// Every value the rule takes, the first one first.
+    var values: [String] { [keyword] + alternatives }
+
+    /// The values as one line, joined the way upstream's rule sentence joins them.
+    var displayText: String { values.joined(separator: " 或 ") }
+
     var isActive: Bool {
         guard enabled else { return false }
         if let expiresAt, expiresAt <= Date() { return false }
         return true
+    }
+
+    // Hand-written so rules stored before alternatives existed still decode (the key is
+    // absent), and a rule without alternatives encodes exactly as it used to, which keeps
+    // exported files readable by older builds too.
+    private enum CodingKeys: String, CodingKey {
+        case id, keyword, alternatives, enabled, createdAt, expiresAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        keyword = try container.decode(String.self, forKey: .keyword)
+        alternatives = try container.decodeIfPresent([String].self, forKey: .alternatives) ?? []
+        enabled = try container.decode(Bool.self, forKey: .enabled)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        expiresAt = try container.decodeIfPresent(Date.self, forKey: .expiresAt)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(keyword, forKey: .keyword)
+        if !alternatives.isEmpty {
+            try container.encode(alternatives, forKey: .alternatives)
+        }
+        try container.encode(enabled, forKey: .enabled)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encodeIfPresent(expiresAt, forKey: .expiresAt)
     }
 }
 
@@ -56,15 +96,45 @@ final class BlockRuleStore: ObservableObject {
 
     /// Adds a rule, or re-enables the identical one if it already exists.
     func add(keyword: String, expiresAt: Date? = nil) {
-        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        if let index = rules.firstIndex(where: { self.normalize($0.keyword) == self.normalize(trimmed) }) {
+        add(values: [keyword], expiresAt: expiresAt)
+    }
+
+    /// Adds a rule taking any of `values`, or re-enables the identical one if it already
+    /// exists. Blank values are let go, as upstream's editor drops an alternative left empty.
+    func add(values: [String], expiresAt: Date? = nil) {
+        let cleaned = cleanedValues(values)
+        guard let first = cleaned.first else { return }
+        if let index = rules.firstIndex(where: { self.sameValues($0.values, cleaned) }) {
             rules[index].enabled = true
             rules[index].expiresAt = expiresAt
         } else {
-            rules.append(BlockRule(keyword: trimmed, expiresAt: expiresAt))
+            rules.append(BlockRule(keyword: first, alternatives: Array(cleaned.dropFirst()), expiresAt: expiresAt))
         }
         persist()
+    }
+
+    /// Replaces a rule's values with `values`, keeping its identity, switch and expiry.
+    /// A rule left with no values at all keeps the ones it had.
+    func update(_ rule: BlockRule, values: [String]) {
+        let cleaned = cleanedValues(values)
+        guard let first = cleaned.first,
+              let index = rules.firstIndex(where: { $0.id == rule.id }) else { return }
+        rules[index].keyword = first
+        rules[index].alternatives = Array(cleaned.dropFirst())
+        persist()
+    }
+
+    private func cleanedValues(_ values: [String]) -> [String] {
+        var seen: Set<String> = []
+        return values.compactMap { value in
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(normalize(trimmed)).inserted else { return nil }
+            return trimmed
+        }
+    }
+
+    private func sameValues(_ lhs: [String], _ rhs: [String]) -> Bool {
+        Set(lhs.map { normalize($0) }) == Set(rhs.map { normalize($0) })
     }
 
     /// A 防剧透 rule: the keyword is blocked for 7 days, then the rule expires on its own.
@@ -89,14 +159,18 @@ final class BlockRuleStore: ObservableObject {
         text.precomposedStringWithCompatibilityMapping.lowercased()
     }
 
-    private func matches(_ rule: BlockRule, thread: ThreadSummary) -> Bool {
-        guard rule.isActive else { return false }
-        let needle = normalize(rule.keyword)
-        guard !needle.isEmpty else { return false }
+    /// The value of `rule` this thread matches, or nil when none does. A value matches when
+    /// every word in it is there — spaces mean words that must all appear, as upstream's
+    /// Words pattern judges — and the rule matches when any of its values does.
+    private func matchedValue(_ rule: BlockRule, thread: ThreadSummary) -> String? {
+        guard rule.isActive else { return nil }
         // The bar name counts too: a keyword like 狩 must catch a promo thread
         // even if its title were ever phrased without the word.
         let haystack = normalize(thread.title + " " + thread.previewText + " " + thread.forumName)
-        return haystack.contains(needle)
+        return rule.values.first { value in
+            let words = normalize(value).split(whereSeparator: { $0.isWhitespace })
+            return !words.isEmpty && words.allSatisfy { haystack.contains($0) }
+        }
     }
 
     /// Why this thread is blocked, or nil when it is not: video, activity, low level, keyword.
@@ -114,8 +188,10 @@ final class BlockRuleStore: ObservableObject {
            level >= 1, level < below {
             return "低等级用户"
         }
-        if let rule = rules.first(where: { self.matches($0, thread: thread) }) {
-            return "关键词「\(rule.keyword)」"
+        for rule in rules {
+            if let value = matchedValue(rule, thread: thread) {
+                return "关键词「\(value)」"
+            }
         }
         return nil
     }
@@ -145,10 +221,10 @@ final class BlockRuleStore: ObservableObject {
         try? JSONEncoder().encode(rules)
     }
 
-    /// Merges imported rules in, skipping keywords already stored.
+    /// Merges imported rules in, skipping ones whose values are already stored.
     func importData(_ data: Data) {
         guard let imported = try? JSONDecoder().decode([BlockRule].self, from: data) else { return }
-        for rule in imported where !rules.contains(where: { self.normalize($0.keyword) == self.normalize(rule.keyword) }) {
+        for rule in imported where !rules.contains(where: { self.sameValues($0.values, rule.values) }) {
             rules.append(rule)
         }
         persist()

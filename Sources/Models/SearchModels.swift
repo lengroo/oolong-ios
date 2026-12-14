@@ -12,7 +12,7 @@ struct SearchedForum: Identifiable, Hashable {
     let concernNum: String
 
     var avatarURL: URL? { avatar.isEmpty ? nil : URL(string: avatar) }
-    var displayName: String { nameShow.isEmpty ? name : nameShow }
+    var displayName: String { (nameShow.isEmpty ? name : nameShow).bidiIsolated }
 }
 
 /// A user the search found.
@@ -24,7 +24,7 @@ struct SearchedUser: Identifiable, Hashable {
     let intro: String
 
     var portraitURL: URL? { portrait.isEmpty ? nil : URL(string: portrait) }
-    var displayName: String { nameShow.isEmpty ? name : nameShow }
+    var displayName: String { (nameShow.isEmpty ? name : nameShow).bidiIsolated }
 }
 
 /// A thread, or a reply in one, that the search found.

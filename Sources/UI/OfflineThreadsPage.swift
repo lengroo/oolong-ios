@@ -19,7 +19,7 @@ struct OfflineThreadsPage: View {
                         Text(record.title.isEmpty ? "（无标题）" : record.title)
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                        Text("\(record.forumName)吧 · \(record.posts)楼 · \(ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file))")
+                        Text("\(record.forumName.bidiIsolated)吧 · \(record.posts)楼 · \(ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file))")
                             .font(.caption2)
                             .foregroundStyle(OolongTheme.secondaryText)
                         Text("\(record.updatedAt.relativeDescription) · \(record.state.label)")

@@ -1114,11 +1114,13 @@ struct BlockSettingsView: View {
     }
 }
 
-/// The keyword rules: add, enable/disable, delete, export, import.
+/// The keyword rules: add, edit, enable/disable, delete, export, import. A rule can take
+/// several alternative values, any one of which blocks; tapping a rule edits its values.
 struct BlockRuleListView: View {
     @ObservedObject private var blockRules = BlockRuleStore.shared
 
-    @State private var keywordText = ""
+    @State private var addFields = [BlockRuleValueField(text: "")]
+    @State private var editingRule: BlockRule?
     @State private var exportURL: URL?
     @State private var showImporter = false
     @State private var importError: String?
@@ -1126,15 +1128,13 @@ struct BlockRuleListView: View {
     var body: some View {
         List {
             Section {
-                HStack(spacing: 8) {
-                    TextField("输入关键词", text: $keywordText)
-                    Button("添加") {
-                        blockRules.add(keyword: keywordText)
-                        keywordText = ""
-                        refreshExportURL()
-                    }
-                    .disabled(keywordText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                BlockRuleValuesEditor(fields: $addFields)
+                Button("添加") {
+                    blockRules.add(values: addFields.map(\.text))
+                    addFields = [BlockRuleValueField(text: "")]
+                    refreshExportURL()
                 }
+                .disabled(addFields.allSatisfy { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
             }
 
             Section {
@@ -1143,18 +1143,25 @@ struct BlockRuleListView: View {
                 }
                 ForEach(blockRules.rules) { rule in
                     HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(rule.keyword)
-                            if let expiresAt = rule.expiresAt {
-                                Text("防剧透，到 \(expiresAt.formatted(date: .numeric, time: .omitted)) 自动解除")
-                                    .font(.caption)
-                                    .foregroundStyle(OolongTheme.secondaryText)
-                            } else if !rule.isActive {
-                                Text("已过期")
-                                    .font(.caption)
-                                    .foregroundStyle(OolongTheme.secondaryText)
+                        Button {
+                            editingRule = rule
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(rule.displayText)
+                                    .foregroundColor(Color(uiColor: .label))
+                                    .multilineTextAlignment(.leading)
+                                if let expiresAt = rule.expiresAt {
+                                    Text("防剧透，到 \(expiresAt.formatted(date: .numeric, time: .omitted)) 自动解除")
+                                        .font(.caption)
+                                        .foregroundStyle(OolongTheme.secondaryText)
+                                } else if !rule.isActive {
+                                    Text("已过期")
+                                        .font(.caption)
+                                        .foregroundStyle(OolongTheme.secondaryText)
+                                }
                             }
                         }
+                        .buttonStyle(.plain)
                         Spacer()
                         Toggle("", isOn: Binding(
                             get: { rule.enabled },
@@ -1172,7 +1179,7 @@ struct BlockRuleListView: View {
             } header: {
                 Text("屏蔽规则")
             } footer: {
-                Text("标题或预览里含有关键词的帖子会被屏蔽。左滑可以删除一条规则。")
+                Text("标题或预览里含有关键词的帖子会被屏蔽。一条规则可以填多个值，满足任一即屏蔽；一个值里用空格分开的词要同时出现。点一条规则可以改它的值，左滑可以删除。")
             }
 
             Section {
@@ -1196,6 +1203,9 @@ struct BlockRuleListView: View {
         }
         .navigationTitle("屏蔽规则")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $editingRule) { rule in
+            BlockRuleEditView(rule: rule)
+        }
         .task { refreshExportURL() }
         .onChange(of: blockRules.rules) { _ in refreshExportURL() }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
@@ -1225,6 +1235,95 @@ struct BlockRuleListView: View {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("oolong-block-rules.json")
         try? data.write(to: url)
         exportURL = url
+    }
+}
+
+/// One editable value of a block rule, identified so fields can come and go while editing.
+private struct BlockRuleValueField: Identifiable {
+    let id = UUID()
+    var text: String
+}
+
+/// The values of one rule as fields joined by 或, with a way to add another value or drop
+/// one: any one value matching blocks the thread, as upstream's condition row takes several
+/// values for the same test.
+private struct BlockRuleValuesEditor: View {
+    @Binding var fields: [BlockRuleValueField]
+
+    var body: some View {
+        ForEach(fields) { field in
+            HStack(spacing: 8) {
+                if field.id != fields.first?.id {
+                    Text("或").foregroundStyle(OolongTheme.secondaryText)
+                }
+                TextField("输入关键词", text: binding(for: field))
+                if fields.count > 1 {
+                    Button {
+                        fields.removeAll { $0.id == field.id }
+                    } label: {
+                        Image(systemName: "minus.circle.fill")
+                            .foregroundStyle(OolongTheme.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        Button {
+            fields.append(BlockRuleValueField(text: ""))
+        } label: {
+            Label("或", systemImage: "plus.circle.fill")
+        }
+    }
+
+    private func binding(for field: BlockRuleValueField) -> Binding<String> {
+        Binding(
+            get: { fields.first(where: { $0.id == field.id })?.text ?? "" },
+            set: { newValue in
+                if let index = fields.firstIndex(where: { $0.id == field.id }) {
+                    fields[index].text = newValue
+                }
+            }
+        )
+    }
+}
+
+/// Editing one rule's values; saving keeps the rule's switch and expiry as they were.
+private struct BlockRuleEditView: View {
+    let rule: BlockRule
+
+    @ObservedObject private var blockRules = BlockRuleStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var fields: [BlockRuleValueField]
+
+    init(rule: BlockRule) {
+        self.rule = rule
+        _fields = State(initialValue: rule.values.map { BlockRuleValueField(text: $0) })
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    BlockRuleValuesEditor(fields: $fields)
+                } footer: {
+                    Text("满足任一值即屏蔽；一个值里用空格分开的词要同时出现。")
+                }
+            }
+            .navigationTitle("编辑规则")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        blockRules.update(rule, values: fields.map(\.text))
+                        dismiss()
+                    }
+                    .disabled(fields.allSatisfy { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+                }
+            }
+        }
     }
 }
 

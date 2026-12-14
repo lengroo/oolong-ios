@@ -15,7 +15,7 @@ struct Session: Codable, Equatable, Identifiable {
 
     var id: String { uid.isEmpty ? bduss.prefix(12).description : uid }
     var uidValue: Int64 { Int64(uid) ?? 0 }
-    var displayName: String { userName.isEmpty ? "贴吧用户" : userName }
+    var displayName: String { userName.isEmpty ? "贴吧用户" : userName.bidiIsolated }
     var portraitURL: URL? { TiebaUser.portraitURL(portrait) }
 }
 

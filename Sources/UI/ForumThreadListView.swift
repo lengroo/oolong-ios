@@ -403,14 +403,15 @@ struct ForumThreadListView: View {
         .modifier(PushDepthReporter())
     }
 
-    /// The pinned threads, kept out of the main list. Blocked ones are removed like the rest.
+    /// The pinned threads, kept out of the main list. Blocked ones are removed like the rest,
+    /// and a blocked forum's threads are removed in the forum itself too, as upstream now does.
     private var pinnedThreads: [ThreadSummary] {
-        threads.filter { $0.isTop && !blockRules.shouldRemove($0) && !blockRules.shouldHide($0) }
+        threads.filter { $0.isTop && !blockedForums.isBlocked($0) && !blockRules.shouldRemove($0) && !blockRules.shouldHide($0) }
     }
 
     /// The main list, without the pinned threads.
     private var visibleThreads: [ThreadSummary] {
-        threads.filter { !$0.isTop && !blockRules.shouldRemove($0) && !blockRules.shouldHide($0) }
+        threads.filter { !$0.isTop && !blockedForums.isBlocked($0) && !blockRules.shouldRemove($0) && !blockRules.shouldHide($0) }
     }
 
     /// The tab row: 精华 / 最新 / 热门, then the forum's own tabs. Tapping 最新

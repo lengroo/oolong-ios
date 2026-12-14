@@ -146,7 +146,7 @@ struct ListedUser {
     /// "1" in has_concerned when the viewer follows this user.
     let followed: Bool
 
-    var displayName: String { nameShow.isEmpty ? name : nameShow }
+    var displayName: String { (nameShow.isEmpty ? name : nameShow).bidiIsolated }
     var portraitURL: URL? { TiebaUser.portraitURL(portrait) }
 
     init(dict: [String: Any]) {

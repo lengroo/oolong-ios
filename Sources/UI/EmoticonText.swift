@@ -117,7 +117,9 @@ struct EmoticonText: View {
             for segment in Self.segments(of: content) {
                 switch segment {
                 case .text(let text):
-                    out = out + Text(text)
+                    // A run holding direction controls is isolated, so it cannot turn
+                    // the runs after it around; upstream wraps each span the same way.
+                    out = out + Text(text.bidiIsolated)
                 case .emoticon(let id):
                     if let image = store.image(id) {
                         out = out + Text(Image(uiImage: image)).baselineOffset(-2)
