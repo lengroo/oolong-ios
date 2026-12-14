@@ -67,6 +67,13 @@ final class OfflineStore {
         guard let folder = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
         let base = folder.appendingPathComponent("offline", isDirectory: true)
         try? manager.createDirectory(at: base, withIntermediateDirectories: true)
+        // Saved threads and their pictures are a reading list for this device, not something
+        // to carry into a backup of another one: the folder holds other people's post text and
+        // is readable after the account is gone.
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var excluded = base
+        try? excluded.setResourceValues(values)
         let path = base.appendingPathComponent("offline.sqlite").path
 
         guard sqlite3_open(path, &db) == SQLITE_OK else {

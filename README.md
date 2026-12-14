@@ -2,7 +2,7 @@
 
 第三方贴吧客户端 [HuanCheng65/Oolong](https://github.com/HuanCheng65/Oolong)（Android，Kotlin + Compose）的 iOS 移植版：同一套贴吧 HTTP／protobuf 协议、同样的签名与隐私编码，界面用 SwiftUI 重写。登录与上游一致（百度 passport 网页登录 + cookie 回传）。
 
-当前版本：**1.0.4（build 41）**，iOS 16.0+，无第三方依赖。
+当前源码版本：**1.0.4（build 41）**（最新发布是 [1.0.4 build 39](../../releases)），iOS 16.0+，无第三方依赖。
 
 ## 功能
 
@@ -39,7 +39,7 @@ xcodegen generate && open Oolong.xcodeproj
 
 Bundle id 默认 `oolong.client`，签名时换成证书允许的 id。
 
-也可以直接推仓库：`.github/workflows/ios.yml` 在 macOS 上 `xcodegen` + `xcodebuild archive`（`CODE_SIGNING_ALLOWED=NO`），产出未签名 `Oolong-unsigned.ipa` artifact。`sign-ipa` 这个 job 只在手动触发、且仓库配了 `P12_BASE64` / `P12_PASSWORD` / `PROVISION_BASE64` 三个 secret 时才跑，没有证书的仓库照常拿到未签名包，不会失败。
+也可以直接推仓库：`.github/workflows/ios.yml` 在 macOS 上 `xcodegen` + `xcodebuild archive`（`CODE_SIGNING_ALLOWED=NO`），产出未签名 `Oolong-unsigned.ipa` artifact。`sign-ipa` 这个 job 只在手动触发、且仓库配了 `P12_BASE64` 与 `PROVISION_BASE64` 时才跑（`P12_PASSWORD` 可留空），没有证书的仓库照常拿到未签名包，不会失败。runner 上没有 iOS 模拟器时，测试步骤会退化成 `build-for-testing`，只编译不执行。
 
 ## 目录
 
@@ -59,7 +59,7 @@ PORTING.md             协议移植细节
 
 ## 协议
 
-本项目只实现与贴吧服务器通信的协议，与上游共用同一套 HTTP／protobuf 接口。`tools/verify_protocol.py` 可以不依赖 Xcode、直连服务器自检各接口；App 内的「设置 → 通用 → 协议自检」跑的是同一组只读接口。
+本项目只实现与贴吧服务器通信的协议，与上游共用同一套 HTTP／protobuf 接口。`tools/verify_protocol.py` 可以不依赖 Xcode、直连服务器自检各接口；App 内的「设置 → 通用 → 协议自检」跑其中四个只读接口（`frs/page`、`pb/page`、`personalized`、`searchSug`）。
 
 ## 说明
 
@@ -70,6 +70,8 @@ PORTING.md             协议移植细节
 ## 致谢
 
 本项目基于 [HuanCheng65/Oolong](https://github.com/HuanCheng65/Oolong) 移植；Oolong 基于 [TiebaLite](https://github.com/HuanCheng65/TiebaLite)，感谢它的所有贡献者。
+
+随包的表情图取自贴吧客户端的同一批素材（`Resources/Emoticons/README.md` 有重新打包的方法），图标为自绘（`Resources/AppIcon/README.md`），两者都只用于显示贴吧内容，不单独分发。
 
 + [Starry-OvO/aiotieba: Asynchronous I/O Client for Baidu Tieba](https://github.com/Starry-OvO/aiotieba)
 + [n0099/tbclient.protobuf: 百度贴吧客户端 Protocol Buffers 定义文件合集](https://github.com/n0099/tbclient.protobuf)

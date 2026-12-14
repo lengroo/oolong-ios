@@ -11,5 +11,5 @@ To regenerate the bundle from the drawn icon:
     base64 -w 0 Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png \
       > Resources/AppIcon/icon-1024.png.b64
 
-The drawing script is `~/workspace/tools/draw_oolong_icon.py` (not in the
-repo): a parametric leaf on a dark ink ground, rendered 4x and downscaled.
+The drawing script is not part of the repo: a parametric leaf on a dark ink
+ground, rendered 4x and downscaled.

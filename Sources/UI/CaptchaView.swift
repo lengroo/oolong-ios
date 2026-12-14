@@ -60,6 +60,9 @@ private struct CaptchaWebView: UIViewRepresentable {
         content.add(context.coordinator, name: "OolongCaptcha")
         content.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         let configuration = WKWebViewConfiguration()
+        // In-memory only, like TiebaWebView: the captcha page gets the account cookies for as
+        // long as it is open, and WebKit's cookie database never sees them.
+        configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController = content
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
@@ -161,10 +164,14 @@ private struct CaptchaWebView: UIViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            // The verification page is the only trusted sender. The script is injected into
+            // every frame, so a foreign frame — or a page that merely names the verification
+            // address — must not be able to hand the app a vcode to send with the post.
             guard !done,
+                  message.frameInfo.securityOrigin.host == "seccaptcha.baidu.com",
                   let body = message.body as? [String: Any],
                   let url = body["url"] as? String,
-                  url.contains("seccaptcha.baidu.com/v1/webapi/verint/verify"),
+                  url.hasPrefix("https://seccaptcha.baidu.com/v1/webapi/verint/verify"),
                   let text = body["body"] as? String,
                   let vcode = Self.vcode(from: text) else { return }
             done = true
