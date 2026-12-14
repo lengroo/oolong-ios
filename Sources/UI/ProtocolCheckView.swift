@@ -20,7 +20,7 @@ struct ProtocolCheckView: View {
                             Text(result.title)
                                 .font(.subheadline)
                             Text(result.request)
-                                .font(.caption.monospaced())
+                                .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(OolongTheme.secondaryText)
                             if !result.note.isEmpty {
                                 Text(result.note)

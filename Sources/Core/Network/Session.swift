@@ -66,15 +66,19 @@ final class SessionStore {
         accounts = decoded
         let current = defaults.string(forKey: legacyCurrentKey)
         session = accounts.first { $0.id == current } ?? accounts.first
-        persist()
-        defaults.removeObject(forKey: legacyListKey)
-        defaults.removeObject(forKey: legacyCurrentKey)
+        // Drop the clear-text copy only once the Keychain holds it: a Keychain failure
+        // must not lose the account.
+        if persist() {
+            defaults.removeObject(forKey: legacyListKey)
+            defaults.removeObject(forKey: legacyCurrentKey)
+        }
     }
 
-    private func persist() {
+    @discardableResult
+    private func persist() -> Bool {
         let archive = Archive(accounts: accounts, currentId: session?.id)
-        guard let data = try? JSONEncoder().encode(archive) else { return }
-        KeychainStore.set(data, account: keychainAccount, service: service)
+        guard let data = try? JSONEncoder().encode(archive) else { return false }
+        return KeychainStore.set(data, account: keychainAccount, service: service)
     }
 
     func save(_ session: Session) {

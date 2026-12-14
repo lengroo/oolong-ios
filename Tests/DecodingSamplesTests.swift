@@ -74,7 +74,10 @@ final class DecodingSamplesTests: XCTestCase {
         sub.uint64(1, 9002)
         sub.int64(4, 42)  // author_id, resolved through the page's user list
 
-        let post = PbDecode.subPost(sub.data, users: [42: TiebaUser(id: 42, name: "阿明", nameShow: "", portrait: "")])
+        let post = PbDecode.subPost(
+            sub.data,
+            users: [42: TiebaUser(id: 42, name: "阿明", nameShow: "", portrait: "", level: 0)]
+        )
         XCTAssertEqual(post.author?.id, 42)
     }
 
