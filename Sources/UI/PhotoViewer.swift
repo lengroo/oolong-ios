@@ -88,6 +88,15 @@ final class RemoteImageLoader: ObservableObject {
                 await MainActor.run { self?.image = decoded }
                 return
             }
+            // A picture this app already downloaded on an earlier launch: no network needed.
+            // The read happens here, off the main thread, so a big picture never stalls a list.
+            if let stored = ImageDiskCache.shared.data(for: url),
+               let decoded = UIImage(data: stored) {
+                if Task.isCancelled { return }
+                RemoteImageCache.shared.store(decoded, for: url)
+                await MainActor.run { self?.image = decoded }
+                return
+            }
             do {
                 let (data, _) = try await Self.session.data(from: url)
                 if Task.isCancelled { return }
@@ -95,6 +104,7 @@ final class RemoteImageLoader: ObservableObject {
                     await MainActor.run { self?.failed = true }
                     return
                 }
+                ImageDiskCache.shared.store(data, for: url)
                 RemoteImageCache.shared.store(decoded, for: url)
                 await MainActor.run { self?.image = decoded }
             } catch {

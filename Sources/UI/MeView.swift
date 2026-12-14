@@ -409,8 +409,8 @@ struct AboutView: View {
             Section {
                 LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
                 LabeledContent("构建", value: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")
-                LabeledContent("客户端身份", value: "22.10.1.0")
-                Link("GitHub 仓库", destination: URL(string: "https://github.com/lengroo/oolang-ios")!)
+                LabeledContent("客户端身份", value: TiebaProfile.proto.version)
+                Link("GitHub 仓库", destination: URL(string: "https://github.com/lengroo/oolong-ios")!)
                 Link("Telegram 频道", destination: URL(string: "https://t.me/fengjimmm")!)
             }
             Section {

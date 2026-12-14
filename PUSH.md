@@ -5,7 +5,7 @@
 ```
 Oolong-iOS/
 ├── project.yml                 # XcodeGen 工程描述（.xcodeproj 由它生成，不入库）
-├── Sources/                    # 2873 行 Swift
+├── Sources/                    # 两万行 Swift
 │   ├── Core/Protobuf/          # 手写 protobuf 读写
 │   ├── Core/Network/           # 设备身份、公共参数、签名、隐私编码、multipart、HTTP 客户端
 │   ├── Models/                 # 模型 + 响应解码
@@ -13,7 +13,7 @@ Oolong-iOS/
 │   ├── UI/                     # 逛吧、帖子列表、帖子详情、回复、登录、我的
 │   └── App/OolongApp.swift
 ├── Resources/                  # Info.plist、Assets（1024 图标已带）
-├── .github/workflows/ios.yml   # macos-14 上出未签名 ipa
+├── .github/workflows/ios.yml   # macos-15 上出未签名 ipa
 ├── scripts/build_ipa.sh        # 有 Mac 时本地出包
 ├── scripts/sign_ipa.sh         # 手机上 zsign 重签
 └── tools/verify_protocol.py    # 免 Xcode 的协议自检（直连贴吧验证参数）
@@ -56,7 +56,7 @@ git push -u origin main
   ./scripts/sign_ipa.sh Oolong-unsigned.ipa cert.p12 证书密码 app.mobileprovision oolong.client 乌龙
   ```
 
-  bundle id 换成证书里允许的 id；装法见 `/root/workspace/ipa-sign/README.md`。
+  bundle id 换成证书里允许的 id；脚本的用法写在 `scripts/sign_ipa.sh` 开头的注释里。
 
 ## 4. 常见报错
 

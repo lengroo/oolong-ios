@@ -66,10 +66,35 @@
     <string>把帖子里的图片存到相册</string>
     <key>NSAppTransportSecurity</key>
     <dict>
-        <!-- Tieba serves pictures and avatars from both https and http on the same CDN host,
-             so the plain-http loads have to be allowed or half the pictures stay blank. -->
-        <key>NSAllowsArbitraryLoads</key>
-        <true/>
+        <!-- Tieba serves pictures and avatars from both https and http on the same CDN host
+             (static.tieba.baidu.com answers plain http, and its https port is not reachable),
+             so the plain-http loads have to be allowed or half the pictures stay blank.
+             Only Baidu's own hosts are exempt: everything else still gets ATS, so a post or
+             a redirect to some other plain-http host fails instead of loading silently. -->
+        <key>NSExceptionDomains</key>
+        <dict>
+            <key>baidu.com</key>
+            <dict>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+                <key>NSIncludesSubdomains</key>
+                <true/>
+            </dict>
+            <key>bdstatic.com</key>
+            <dict>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+                <key>NSIncludesSubdomains</key>
+                <true/>
+            </dict>
+            <key>bdimg.com</key>
+            <dict>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+                <key>NSIncludesSubdomains</key>
+                <true/>
+            </dict>
+        </dict>
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>

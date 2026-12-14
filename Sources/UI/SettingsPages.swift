@@ -1474,13 +1474,16 @@ struct GeneralSettingsView: View {
             }
 
             Section {
+                NavigationLink("协议自检") {
+                    ProtocolCheckView()
+                }
                 NavigationLink("诊断日志") {
                     DiagnosticsView()
                 }
             } header: {
                 Text("诊断")
             } footer: {
-                Text("只记网络失败、登录失效、验证码和签到结果，最近 200 条；崩溃会在下次启动时记进来，出了问题可以从里面导出。")
+                Text("自检会用公开接口问一遍服务器，帖子列表空的时候先看它。诊断日志只记网络失败、登录失效、验证码和签到结果，最近 200 条；崩溃会在下次启动时记进来，出了问题可以从里面导出。")
             }
         }
         .navigationTitle("通用")
@@ -1493,6 +1496,7 @@ struct GeneralSettingsView: View {
 struct StorageSettingsView: View {
     @ObservedObject private var settings = SettingsStore.shared
     @State private var cacheSize: String = "计算中…"
+    @State private var imageSize: String = "计算中…"
     @State private var offlineSize: String = "计算中…"
     @State private var showClearConfirm = false
     @State private var cleared = false
@@ -1501,9 +1505,14 @@ struct StorageSettingsView: View {
         Form {
             Section {
                 HStack {
-                    Text("图片缓存")
+                    Text("缓存")
                     Spacer()
                     Text(cacheSize).foregroundStyle(OolongTheme.secondaryText)
+                }
+                HStack {
+                    Text("其中图片")
+                    Spacer()
+                    Text(imageSize).foregroundStyle(OolongTheme.secondaryText)
                 }
                 Button("清理缓存", role: .destructive) {
                     showClearConfirm = true
@@ -1512,7 +1521,7 @@ struct StorageSettingsView: View {
                     Text("已清理").font(.footnote).foregroundStyle(OolongTheme.emphasis)
                 }
             } footer: {
-                Text("只会清掉下载过的图片，账号和设置不受影响。")
+                Text("缓存里是下载过的图片和帖子列表；清掉之后会重新下载。账号、设置和离线帖子都不受影响。")
             }
             Section {
                 NavigationLink {
@@ -1531,25 +1540,31 @@ struct StorageSettingsView: View {
         .navigationTitle("存储空间")
         .navigationBarTitleDisplayMode(.inline)
         .task { await measureCache() }
-        .confirmationDialog("清理图片缓存？", isPresented: $showClearConfirm) {
+        .confirmationDialog("清理缓存？", isPresented: $showClearConfirm) {
             Button("清理", role: .destructive) {
                 Task { await clearCache() }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("只会清掉下载过的图片，账号和设置不受影响。")
+            Text("清掉下载过的图片和帖子列表缓存，账号、设置和离线帖子不受影响。")
         }
         .modifier(PushDepthReporter())
     }
 
     private func measureCache() async {
-        let size = await CacheCleaner.size() + CacheStore.shared.size()
+        // CacheCleaner walks the whole Caches folder, which already holds the picture cache
+        // (memory and disk) and the SQLite thread cache; adding CacheStore's size again
+        // counted that file twice.
+        let size = await CacheCleaner.size()
         cacheSize = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+        let images = ImageDiskCache.shared.totalBytes()
+        imageSize = ByteCountFormatter.string(fromByteCount: images, countStyle: .file)
         offlineSize = ByteCountFormatter.string(fromByteCount: OfflineStore.shared.totalBytes(), countStyle: .file)
     }
 
     private func clearCache() async {
         CacheStore.shared.removeAll()
+        ImageDiskCache.shared.removeAll()
         await CacheCleaner.clear()
         RemoteImageCache.shared.removeAll()
         cleared = true
