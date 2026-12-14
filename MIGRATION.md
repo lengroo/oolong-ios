@@ -53,7 +53,7 @@ c/u/feed/userpost       error_code=0  post_list=6
 
 - [x] 逛吧（吧名输入、最近逛过、帖子列表、排序、加载更多）
 - [x] 发现（推荐流 / 关注流 / 热榜 / 话题）
-- [x] 搜索（联想 + 帖子/吧/用户三个网页结果页）
+- [x] 搜索（联想 + 帖子/吧/用户三个原生结果页，接口 mo/q/search/*）
 - [x] 消息（回复我的 / @我的 / 赞我的，未读角标）
 - [x] 我的（账号、多账号切换、关注吧、收藏、退出）
 - [x] 帖子页（正序/倒序/热门、只看楼主、楼中楼展开、点赞、收藏、举报、删除）
@@ -62,7 +62,7 @@ c/u/feed/userpost       error_code=0  post_list=6
 - [x] 关注的吧（列表 + 一键签到）
 - [x] 我的收藏
 - [x] 图片查看器（双指缩放、双击放大、长图整图滚动、左右翻页、存相册、分享）
-- [x] 图片加载缓存（NSCache，列表缩略图与查看器共用一次下载）
+- [x] 图片加载缓存（内存 NSCache + 磁盘缓存，列表缩略图与查看器共用一次下载，冷启动不重下）
 - [x] 视频播放（AVPlayer、进度拖动、画中画、保存到相册、封面卡片）
 - [x] 设置页（浏览 / 图片与视频 / 外观 / 签到 / 存储 / 关于，共 16 项，键名对齐 SettingKeys.kt）
 - [x] 吧务管理面板（删主题、删楼层，需吧务权限）
@@ -72,5 +72,6 @@ c/u/feed/userpost       error_code=0  post_list=6
 - [x] SQLite 缓存（帖子列表与楼层，6 小时过期，设置页可清）
 - [x] 图片异步加载（自定义 RemoteImageLoader + NSCache，替代 AsyncImage）
 - [x] 后台签到（BGTaskScheduler，标识 oolong.client.sign，可手动触发）
-- [x] 会话持久化（UserDefaults）
+- [x] 会话持久化（Keychain；旧版存在 UserDefaults 的账号在首次启动时迁移并清除）
+- [x] 协议自检（设置 → 通用 → 诊断，四个只读接口，对应 tools/verify_protocol.py）
 - [x] 深链（oolong:// 与 tieba://，以及 https://tieba.baidu.com/p/<tid>、/f?kw=<吧名>）
