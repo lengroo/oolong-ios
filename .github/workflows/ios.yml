@@ -62,7 +62,7 @@ jobs:
         with:
           path: ~/Library/Caches/Homebrew
           key: brew-xcodegen-${{ runner.os }}-${{ hashFiles('project.yml') }}
-          restore-keys: brew-xcodegen-__RUNNER_OS__-
+          restore-keys: brew-xcodegen-${{ runner.os }}-
 
       - name: Install XcodeGen
         run: |
@@ -93,9 +93,9 @@ jobs:
           set -o pipefail
           # The runner image changes its simulator lineup between Xcode releases, and a
           # hard-coded "iPhone 16" has already stopped the job once. Take whatever iPhone
-          # simulator the image has; when it has no simulator runtime at all, still compile
-          # the app and the test bundle (build-for-testing) so a compile break is caught
-          # without pretending the tests ran.
+          # simulator the image has. When it has no simulator runtime at all the job
+          # fails outright: compiling the tests without running them used to leave the
+          # job green, which read as "tests pass" when none had run.
           UDID=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           devices = json.load(sys.stdin)["devices"]
@@ -103,15 +103,12 @@ jobs:
                     if d.get("isAvailable") and d["name"].startswith("iPhone")]
           print(phones[0]["udid"] if phones else "")
           ')
-          if [ -n "$UDID" ]; then
-            ACTION=test
-            DESTINATION="platform=iOS Simulator,id=$UDID"
-          else
-            echo "::warning::no iOS simulator runtime on this runner; compiling the tests instead of running them"
-            ACTION=build-for-testing
-            DESTINATION="generic/platform=iOS Simulator"
+          if [ -z "$UDID" ]; then
+            echo "::error::no iOS simulator runtime on this runner; unit tests cannot run"
+            exit 1
           fi
-          xcodebuild "$ACTION" \
+          DESTINATION="platform=iOS Simulator,id=$UDID"
+          xcodebuild test \
             -project Oolong.xcodeproj \
             -scheme Oolong \
             -destination "$DESTINATION" \
@@ -121,7 +118,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
             2>&1 | tee build-test.log || {
-              echo "::error::unit tests (or the test build) failed, last 100 lines below"
+              echo "::error::unit tests failed, last 100 lines below"
               tail -100 build-test.log
               exit 1
             }
