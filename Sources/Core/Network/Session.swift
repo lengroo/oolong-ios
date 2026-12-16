@@ -44,8 +44,25 @@ final class SessionStore {
     private let service: String
     private let defaults: UserDefaults
 
-    private(set) var accounts: [Session] = []
-    private(set) var session: Session?
+    /// Guards every read and write below. updateTbs arrives on the network path
+    /// (TiebaErrorReader, off the main thread) while switching and removing accounts
+    /// happen on the main thread, so unsynchronised access would race on the array
+    /// and on the Keychain write. Recursive because updateTbs goes through save.
+    private let lock = NSRecursiveLock()
+    private var storedAccounts: [Session] = []
+    private var storedSession: Session?
+
+    var accounts: [Session] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedAccounts
+    }
+
+    var session: Session? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedSession
+    }
 
     init(service: String = KeychainStore.defaultService, defaults: UserDefaults = .standard) {
         self.service = service
@@ -54,18 +71,20 @@ final class SessionStore {
     }
 
     private func load() {
+        lock.lock()
+        defer { lock.unlock() }
         if let data = KeychainStore.data(account: keychainAccount, service: service),
            let archive = try? JSONDecoder().decode(Archive.self, from: data) {
-            accounts = archive.accounts
-            session = accounts.first { $0.id == archive.currentId } ?? accounts.first
+            storedAccounts = archive.accounts
+            storedSession = storedAccounts.first { $0.id == archive.currentId } ?? storedAccounts.first
             return
         }
         // No Keychain item yet: take the old UserDefaults copy, if there is one, and move it.
         guard let data = defaults.data(forKey: legacyListKey),
               let decoded = try? JSONDecoder().decode([Session].self, from: data) else { return }
-        accounts = decoded
+        storedAccounts = decoded
         let current = defaults.string(forKey: legacyCurrentKey)
-        session = accounts.first { $0.id == current } ?? accounts.first
+        storedSession = storedAccounts.first { $0.id == current } ?? storedAccounts.first
         // Drop the clear-text copy only once the Keychain holds it: a Keychain failure
         // must not lose the account.
         if persist() {
@@ -74,46 +93,57 @@ final class SessionStore {
         }
     }
 
+    /// Call with the lock held.
     @discardableResult
     private func persist() -> Bool {
-        let archive = Archive(accounts: accounts, currentId: session?.id)
+        let archive = Archive(accounts: storedAccounts, currentId: storedSession?.id)
         guard let data = try? JSONEncoder().encode(archive) else { return false }
         return KeychainStore.set(data, account: keychainAccount, service: service)
     }
 
     func save(_ session: Session) {
-        if let index = accounts.firstIndex(where: { $0.id == session.id }) {
-            accounts[index] = session
+        lock.lock()
+        defer { lock.unlock() }
+        if let index = storedAccounts.firstIndex(where: { $0.id == session.id }) {
+            storedAccounts[index] = session
         } else {
-            accounts.append(session)
+            storedAccounts.append(session)
         }
-        self.session = session
+        storedSession = session
         persist()
     }
 
     func switchTo(_ id: String) {
-        guard let found = accounts.first(where: { $0.id == id }) else { return }
-        session = found
+        lock.lock()
+        defer { lock.unlock() }
+        guard let found = storedAccounts.first(where: { $0.id == id }) else { return }
+        storedSession = found
         persist()
     }
 
     func updateTbs(_ tbs: String) {
-        guard var current = session, !tbs.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard var current = storedSession, !tbs.isEmpty else { return }
         current.tbs = tbs
         save(current)
     }
 
     func remove(_ id: String) {
-        accounts.removeAll { $0.id == id }
-        if session?.id == id {
-            session = accounts.first
+        lock.lock()
+        defer { lock.unlock() }
+        storedAccounts.removeAll { $0.id == id }
+        if storedSession?.id == id {
+            storedSession = storedAccounts.first
         }
         persist()
     }
 
     func clear() {
-        accounts = []
-        session = nil
+        lock.lock()
+        defer { lock.unlock() }
+        storedAccounts = []
+        storedSession = nil
         persist()
     }
 }
