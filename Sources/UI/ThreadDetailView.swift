@@ -16,6 +16,9 @@ struct ThreadDetailView: View {
     @State private var totalPages = 1
     @State private var hasMore = true
     @State private var isLoading = false
+    /// A sort/scope change during a load is remembered and run when the load
+    /// finishes, and the in-flight result is discarded — see LoadGate.
+    @State private var loadGate = LoadGate()
     /// A pull-to-refresh is running: the refresh control already spins, so
     /// the skeleton stays off and the old floors are not swapped for placeholders.
     @State private var errorMessage: String?
@@ -669,7 +672,9 @@ struct ThreadDetailView: View {
     }
 
     private func reload() async {
-        guard !isLoading else { return }
+        // Loading already: the gate remembers this reload and loadMore runs
+        // it when the current page lands (discarding that page).
+        guard loadGate.requestReload(isLoading: isLoading) else { return }
         page = 0
         totalPages = 1
         withAnimation(OolongMotion.fadeOut) { posts = [] }
@@ -738,7 +743,13 @@ struct ThreadDetailView: View {
         guard !isLoading, hasMore else { return }
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        let generation = loadGate.generation
+        defer {
+            isLoading = false
+            if loadGate.consumePendingReload() {
+                Task { await reload() }
+            }
+        }
         do {
             let next = page + 1
             // Offline reads the saved pages, re-cut into pages of 15; online
@@ -762,6 +773,9 @@ struct ThreadDetailView: View {
                     refresh: refresh
                 )
             }
+            // The sort/scope changed while this page loaded: it belongs to
+            // the old selection, so drop it — the pending reload refetches.
+            guard loadGate.isCurrent(generation) else { return }
             if let thread = result.thread, thread.id != 0 { threadInfo = thread }
             totalPages = max(1, result.page.totalPage)
             let fresh = result.posts.filter { post in !posts.contains { $0.id == post.id } }
@@ -777,6 +791,8 @@ struct ThreadDetailView: View {
             if next == 1, !offline { ThreadHistory.record(thread: current, forumName: forumName) }
             hasMore = result.page.hasMore && !fresh.isEmpty
         } catch {
+            // A stale load's failure is not this selection's error either.
+            guard loadGate.isCurrent(generation) else { return }
             // The network failed and this thread is saved: fall back to the saved
             // copy instead of an error page.
             if !offline, OfflineStore.shared.record(for: current.id) != nil {

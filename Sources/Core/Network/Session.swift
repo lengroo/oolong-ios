@@ -51,6 +51,15 @@ final class SessionStore {
     private let lock = NSRecursiveLock()
     private var storedAccounts: [Session] = []
     private var storedSession: Session?
+    /// Whether the last change reached the Keychain, for callers (login)
+    /// that do not get the persist result handed back directly.
+    private var storedPersistSucceeded = true
+
+    var lastPersistSucceeded: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedPersistSucceeded
+    }
 
     var accounts: [Session] {
         lock.lock()
@@ -93,15 +102,33 @@ final class SessionStore {
         }
     }
 
-    /// Call with the lock held.
+    /// Call with the lock held. A failed write is recorded, never silent:
+    /// the in-memory state has already changed, so without a trace a sign-out
+    /// or switch that never reached the Keychain looks done until the next
+    /// launch brings the old account back (re-signing with another
+    /// certificate is exactly when Keychain writes start failing).
     @discardableResult
     private func persist() -> Bool {
         let archive = Archive(accounts: storedAccounts, currentId: storedSession?.id)
-        guard let data = try? JSONEncoder().encode(archive) else { return false }
-        return KeychainStore.set(data, account: keychainAccount, service: service)
+        guard let data = try? JSONEncoder().encode(archive),
+              KeychainStore.set(data, account: keychainAccount, service: service) else {
+            // Record the transition only: updateTbs persists on the network
+            // path, and a broken Keychain would otherwise fill the log.
+            if storedPersistSucceeded {
+                DiagnosticsStore.shared.record(.session, message: "账号保存失败",
+                                               detail: "Keychain 写入失败，重启后可能恢复为上次保存的账号状态")
+            }
+            storedPersistSucceeded = false
+            return false
+        }
+        storedPersistSucceeded = true
+        return true
     }
 
-    func save(_ session: Session) {
+    /// Whether the change reached the Keychain; false means it holds for
+    /// this launch only and the caller should say so.
+    @discardableResult
+    func save(_ session: Session) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         if let index = storedAccounts.firstIndex(where: { $0.id == session.id }) {
@@ -110,15 +137,16 @@ final class SessionStore {
             storedAccounts.append(session)
         }
         storedSession = session
-        persist()
+        return persist()
     }
 
-    func switchTo(_ id: String) {
+    @discardableResult
+    func switchTo(_ id: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard let found = storedAccounts.first(where: { $0.id == id }) else { return }
+        guard let found = storedAccounts.first(where: { $0.id == id }) else { return false }
         storedSession = found
-        persist()
+        return persist()
     }
 
     func updateTbs(_ tbs: String) {
@@ -129,21 +157,23 @@ final class SessionStore {
         save(current)
     }
 
-    func remove(_ id: String) {
+    @discardableResult
+    func remove(_ id: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         storedAccounts.removeAll { $0.id == id }
         if storedSession?.id == id {
             storedSession = storedAccounts.first
         }
-        persist()
+        return persist()
     }
 
-    func clear() {
+    @discardableResult
+    func clear() -> Bool {
         lock.lock()
         defer { lock.unlock() }
         storedAccounts = []
         storedSession = nil
-        persist()
+        return persist()
     }
 }

@@ -36,8 +36,20 @@ final class SettingsStore: ObservableObject {
     }
 
     private func set(_ value: Any, _ key: String) {
-        objectWillChange.send()
+        notifyChange()
         defaults.set(value, forKey: key)
+    }
+
+    /// Settings are written off the main thread too (the sign-in run stamps
+    /// its result from a background task); UserDefaults itself is
+    /// thread-safe, but objectWillChange must publish on the main thread or
+    /// SwiftUI reads it as a data race.
+    private func notifyChange() {
+        if Thread.isMainThread {
+            objectWillChange.send()
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.objectWillChange.send() }
+        }
     }
 
     // MARK: - 浏览
@@ -162,7 +174,7 @@ final class SettingsStore: ObservableObject {
     var customAccentHex: String? {
         get { defaults.string(forKey: Keys.customAccentHex) }
         set {
-            objectWillChange.send()
+            notifyChange()
             if let newValue {
                 defaults.set(newValue, forKey: Keys.customAccentHex)
             } else {

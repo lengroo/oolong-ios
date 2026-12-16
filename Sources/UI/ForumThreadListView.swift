@@ -10,6 +10,9 @@ struct ForumThreadListView: View {
     @State private var page = 0
     @State private var hasMore = true
     @State private var isLoading = false
+    /// A tab/sort change during a load is remembered and run when the load
+    /// finishes, and the in-flight result is discarded — see LoadGate.
+    @State private var loadGate = LoadGate()
     /// A pull-to-refresh is running: the refresh control already spins, so
     /// the skeleton stays off and the old list is not swapped for placeholders.
     @State private var errorMessage: String?
@@ -651,7 +654,9 @@ struct ForumThreadListView: View {
     }
 
     private func reload() async {
-        guard !isLoading else { return }
+        // Loading already: the gate remembers this reload and loadMore runs
+        // it when the current page lands (discarding that page).
+        guard loadGate.requestReload(isLoading: isLoading) else { return }
         page = 0
         withAnimation(OolongMotion.fadeOut) { threads = [] }
         hasMore = true
@@ -662,7 +667,13 @@ struct ForumThreadListView: View {
         guard !isLoading, hasMore else { return }
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        let generation = loadGate.generation
+        defer {
+            isLoading = false
+            if loadGate.consumePendingReload() {
+                Task { await reload() }
+            }
+        }
         // A page can come back with no new threads while the server still has
         // more (the list shifted between pages, or the page was all adverts):
         // keep asking for the next page, at most 3 in a row, instead of
@@ -721,6 +732,10 @@ struct ForumThreadListView: View {
                         shownThreads: threads.count
                     )
                 }
+                // The tab/sort changed while this page loaded: it belongs
+                // to the old selection, so drop it — the pending reload
+                // refetches with the new one.
+                guard loadGate.isCurrent(generation) else { return }
                 if let detail = result.forum, detail.id != 0 {
                     forum = detail
                     following = detail.isLike
@@ -742,6 +757,8 @@ struct ForumThreadListView: View {
                 hasMore = result.page.hasMore
                 if !fresh.isEmpty { break }
             } catch {
+                // A stale load's failure is not this selection's error.
+                guard loadGate.isCurrent(generation) else { return }
                 errorMessage = error.localizedDescription
                 hasMore = false
             }

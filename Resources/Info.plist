@@ -70,7 +70,10 @@
              (static.tieba.baidu.com answers plain http, and its https port is not reachable),
              so the plain-http loads have to be allowed or half the pictures stay blank.
              Only Baidu's own hosts are exempt: everything else still gets ATS, so a post or
-             a redirect to some other plain-http host fails instead of loading silently. -->
+             a redirect to some other plain-http host fails instead of loading silently. The
+             exemption covers subdomains because picture and avatar addresses come from the
+             server across Baidu's CDN hosts (static/imgsrc/tiebapic/himg...), not one fixed
+             host the app could name. -->
         <key>NSExceptionDomains</key>
         <dict>
             <key>baidu.com</key>
@@ -95,8 +98,6 @@
                 <true/>
             </dict>
         </dict>
-        <key>NSAllowsLocalNetworking</key>
-        <true/>
     </dict>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>

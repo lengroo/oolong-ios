@@ -61,6 +61,34 @@ final class RemoteImageLoader: ObservableObject {
         return URLSession(configuration: config)
     }()
 
+    /// Downloads already in flight, by address: the same avatar in ten rows
+    /// is one download shared by ten loaders, not ten downloads. The token
+    /// tells a finishing download's entry from a newer one for the same
+    /// address, so cleanup never removes somebody else's task.
+    private static let inFlightLock = NSLock()
+    private static var inFlight: [URL: (token: UUID, task: Task<Data, Error>)] = [:]
+
+    static func downloadData(from url: URL) async throws -> Data {
+        let (token, task): (UUID, Task<Data, Error>) = {
+            inFlightLock.lock()
+            defer { inFlightLock.unlock() }
+            if let existing = inFlight[url] { return existing }
+            let entry = (token: UUID(), task: Task<Data, Error> {
+                try await Self.session.data(from: url).0
+            })
+            inFlight[url] = entry
+            return entry
+        }()
+        defer {
+            inFlightLock.lock()
+            if inFlight[url]?.token == token { inFlight[url] = nil }
+            inFlightLock.unlock()
+        }
+        // Awaiting the shared task: cancelling one loader does not cancel
+        // the download the others are waiting on.
+        return try await task.value
+    }
+
     /// Loads the picture at url, unless it is already the one loading. A failed load can be
     /// asked for again with force, which is how a tap on the failed mark retries.
     func load(_ url: URL?, force: Bool = false) {
@@ -98,7 +126,7 @@ final class RemoteImageLoader: ObservableObject {
                 return
             }
             do {
-                let (data, _) = try await Self.session.data(from: url)
+                let data = try await Self.downloadData(from: url)
                 if Task.isCancelled { return }
                 guard let decoded = UIImage(data: data) else {
                     await MainActor.run { self?.failed = true }
@@ -611,7 +639,7 @@ struct PhotoViewer: View {
         let image: UIImage?
         if let cached = RemoteImageCache.shared.image(for: url) {
             image = cached
-        } else if let (data, _) = try? await URLSession.shared.data(from: url) {
+        } else if let data = try? await RemoteImageLoader.downloadData(from: url) {
             image = UIImage(data: data)
         } else {
             image = nil

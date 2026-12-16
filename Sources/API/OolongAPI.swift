@@ -8,7 +8,23 @@ final class OolongAPI {
 
     let client: TiebaClient
     private let params: CommonParams
+    /// forumPage runs concurrently from several lists; the counter it stamps
+    /// into each request is guarded the way TiebaClient guards its log id.
+    private let counterLock = NSLock()
     private var pageRequests = 0
+
+    private func nextPageRequest() -> Int {
+        counterLock.lock()
+        defer { counterLock.unlock() }
+        pageRequests += 1
+        return pageRequests
+    }
+
+    /// The signed-in account's cache-key tag, so cached pages never cross accounts.
+    private var accountTag: String {
+        let session = params.session
+        return CacheKey.accountTag(uid: session?.uid ?? "", bduss: session?.bduss)
+    }
 
     init(client: TiebaClient = .shared) {
         self.client = client
@@ -32,7 +48,8 @@ final class OolongAPI {
         tabType: Int = 0,
         forumId: Int64 = 0
     ) async throws -> ForumPage {
-        let cacheKey = CacheKey.threads(forum: forumName, page: page, sort: sortType, onlyAuthor: false)
+        let cacheKey = CacheKey.threads(forum: forumName, page: page, sort: sortType, onlyAuthor: false,
+                                        tabId: tabId, tabType: tabType, account: accountTag)
         // A pull to refresh asks for what is on the server now, so the stored page is only used
         // when nothing asked for a fresh one.
         if !refresh, let cached = CacheStore.shared.loadFresh(cacheKey) {
@@ -40,7 +57,7 @@ final class OolongAPI {
             if !page.threads.isEmpty { return page }
         }
 
-        pageRequests += 1
+        let pageRequest = nextPageRequest()
         let encodedName = KwEncoder.encode(forumName)
         let device = params.deviceIdentity
         var request = ProtoWriter()
@@ -92,7 +109,7 @@ final class OolongAPI {
         data.int32(66, 0)
         data.string(67, params.frsBearSid())
         data.double(68, 0)
-        data.int32(69, Int32(pageRequests))
+        data.int32(69, Int32(pageRequest))
         data.int64(70, 0)
         data.string(72, "")
         data.int32(73, 0) // is_newfrs: 0 keeps the classic thread_list, which the list decodes
@@ -144,7 +161,8 @@ final class OolongAPI {
         lastPostId: Int64 = 0,
         refresh: Bool = false
     ) async throws -> ThreadPage {
-        let cacheKey = CacheKey.posts(thread: threadId, page: page, sort: sortType, onlyAuthor: seeLz)
+        let cacheKey = CacheKey.posts(thread: threadId, page: page, sort: sortType, onlyAuthor: seeLz,
+                                      account: accountTag)
         if !refresh, let cached = CacheStore.shared.loadFresh(cacheKey) {
             let page = PbDecode.threadPage([UInt8](cached))
             if !page.posts.isEmpty { return page }

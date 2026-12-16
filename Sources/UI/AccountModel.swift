@@ -40,6 +40,9 @@ final class AccountModel: ObservableObject {
         reload()
         sessionInvalid = false
         promptedInvalidSessionId = nil
+        if !SessionStore.shared.lastPersistSucceeded {
+            errorMessage = "登录成功，但账号没能保存，重启后需要重新登录"
+        }
         await refreshUser()
         return session
     }
@@ -73,7 +76,9 @@ final class AccountModel: ObservableObject {
     }
 
     func switchTo(_ id: String) {
-        SessionStore.shared.switchTo(id)
+        if !SessionStore.shared.switchTo(id) {
+            errorMessage = "账号切换没能保存，重启后可能恢复为之前的账号"
+        }
         reload()
         sessionInvalid = false
         promptedInvalidSessionId = nil
@@ -81,10 +86,9 @@ final class AccountModel: ObservableObject {
     }
 
     func signOut(_ id: String? = nil) {
-        if let id {
-            SessionStore.shared.remove(id)
-        } else {
-            SessionStore.shared.clear()
+        let saved = id.map { SessionStore.shared.remove($0) } ?? SessionStore.shared.clear()
+        if !saved {
+            errorMessage = "退出没能保存，重启后账号可能还在"
         }
         reload()
         user = nil

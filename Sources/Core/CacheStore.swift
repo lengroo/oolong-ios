@@ -76,7 +76,14 @@ final class CacheStore {
     }
 
     /// Reads a page back, with the age it was written at, or nothing when it isn't there.
+    /// The read runs on the same serial queue as the writes: reading the database
+    /// directly raced a store/remove in flight and could hand back the page that
+    /// was just replaced or deleted.
     func load(_ key: String) -> (data: Data, age: TimeInterval)? {
+        queue.sync { loadLocked(key) }
+    }
+
+    private func loadLocked(_ key: String) -> (data: Data, age: TimeInterval)? {
         guard let db else { return nil }
         var statement: OpaquePointer?
         let sql = "SELECT body, written FROM page WHERE key = ? LIMIT 1;"
@@ -136,12 +143,34 @@ final class CacheStore {
 }
 
 /// The keys the cache uses, so the same page always lands under the same name.
+///
+/// The tab and the account are part of the key: 精华 and 热门 ask with the same
+/// sort (-1) and differ only in tab id/type, so without the tab the second tab
+/// read the first tab's cached pages; and a page carries this account's like
+/// and follow marks, so without the account a switch read the previous
+/// account's marks. Keys written by older builds simply never match again.
 enum CacheKey {
-    static func threads(forum: String, page: Int, sort: Int, onlyAuthor: Bool) -> String {
-        "threads|\(forum)|\(page)|\(sort)|\(onlyAuthor ? 1 : 0)"
+    static func threads(forum: String, page: Int, sort: Int, onlyAuthor: Bool,
+                        tabId: Int = 0, tabType: Int = 0, account: String) -> String {
+        "threads|\(account)|\(forum)|\(page)|\(sort)|\(onlyAuthor ? 1 : 0)|\(tabId)|\(tabType)"
     }
 
-    static func posts(thread: Int64, page: Int, sort: Int, onlyAuthor: Bool) -> String {
-        "posts|\(thread)|\(page)|\(sort)|\(onlyAuthor ? 1 : 0)"
+    static func posts(thread: Int64, page: Int, sort: Int, onlyAuthor: Bool,
+                      account: String) -> String {
+        "posts|\(account)|\(thread)|\(page)|\(sort)|\(onlyAuthor ? 1 : 0)"
+    }
+
+    /// The account part of a key: the uid when there is one, "anon" signed
+    /// out, and a one-way hash of the credential when the uid is missing —
+    /// the credential itself never lands in the cache database.
+    static func accountTag(uid: String, bduss: String?) -> String {
+        if !uid.isEmpty { return uid }
+        guard let bduss, !bduss.isEmpty else { return "anon" }
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in bduss.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x0000_0100_0000_01b3
+        }
+        return "h\(String(hash, radix: 16))"
     }
 }
