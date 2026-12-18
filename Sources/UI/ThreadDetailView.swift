@@ -70,6 +70,9 @@ struct ThreadDetailView: View {
 
     /// The floor whose replies open on their own page, when 楼中楼样式 is 经典.
     @State private var subPostsFloor: PostModel?
+    /// The reply tapped in the classic preview block: the replies page opens
+    /// scrolled to it and lights it up, as upstream does.
+    @State private var subPostsTargetId: Int64?
     /// The floor to scroll to after a reply of mine lands on the last page:
     /// set once the new floor is in the list, consumed by scrollContent.
     @State private var scrollToPostId: Int64?
@@ -301,9 +304,9 @@ struct ThreadDetailView: View {
             Button("取消", role: .cancel) { confirmDelete = nil }
         }
         // 经典样式: the replies under a floor open on their own page.
-        .navigationDestination(isPresented: Binding(get: { subPostsFloor != nil }, set: { if !$0 { subPostsFloor = nil } })) {
+        .navigationDestination(isPresented: Binding(get: { subPostsFloor != nil }, set: { if !$0 { subPostsFloor = nil; subPostsTargetId = nil } })) {
             if let floor = subPostsFloor {
-                SubPostsView(threadId: current.id, forumId: forumId, post: floor)
+                SubPostsView(threadId: current.id, forumId: forumId, post: floor, targetSubId: subPostsTargetId)
             }
         }
 
@@ -423,10 +426,15 @@ struct ThreadDetailView: View {
                             onExpand: {
                                 // 经典样式 opens the replies on their own page; 时间线 expands them inline.
                                 if settings.subPostStyle == "classic" {
+                                    subPostsTargetId = nil
                                     subPostsFloor = post
                                 } else {
                                     Task { await expandFloor(post) }
                                 }
+                            },
+                            onOpenSubPost: { sub in
+                                subPostsTargetId = sub.id
+                                subPostsFloor = post
                             },
                             onReply: {
                                 guard !offlineBlocked() else { return }
@@ -1035,6 +1043,8 @@ struct PostCell: View {
     let isLoadingFloor: Bool
     let canDelete: Bool
     let onExpand: () -> Void
+    /// A reply tapped in the classic preview block: open the replies page at it.
+    let onOpenSubPost: (SubPostModel) -> Void
     let onReply: () -> Void
     let onAgree: () -> Void
     let onAgreeSub: (SubPostModel) -> Void
@@ -1066,10 +1076,21 @@ struct PostCell: View {
     }
 
     /// The replies are hidden even from the preview, so only the capsule shows.
-    /// In 经典样式 the capsule is the only way in, so it always shows when there are replies.
+    /// In 经典样式 the capsule is the way in when previews are collapsed or the
+    /// floor brought none with it.
     private var isSubCollapsed: Bool {
-        if SettingsStore.shared.subPostStyle == "classic" { return true }
+        if SettingsStore.shared.subPostStyle == "classic" {
+            return SettingsStore.shared.subPostsCollapsed || post.subPosts.isEmpty
+        }
         return expandedSubPosts == nil && SettingsStore.shared.subPostsCollapsed
+    }
+
+    /// 经典样式 preview replies: the ones the floor brought with it, shown as
+    /// paragraph lines in the block; tapping one opens the replies page at it.
+    private var classicPreviews: [SubPostModel] {
+        guard SettingsStore.shared.subPostStyle == "classic",
+              !SettingsStore.shared.subPostsCollapsed else { return [] }
+        return SettingsStore.shared.sortedSubPosts(post.subPosts)
     }
 
     /// The time, plus the IP location when the server sent one and it is not hidden.
@@ -1184,7 +1205,7 @@ struct PostCell: View {
                 .accessibilityValue(isAgreed ? "已点赞" : "未点赞")
             }
 
-            if (isSubCollapsed && post.subPostNumber > 0) || !subPosts.isEmpty {
+            if post.subPostNumber > 0 && (isSubCollapsed || !subPosts.isEmpty || !classicPreviews.isEmpty) {
                 subBox
             }
         }
@@ -1198,7 +1219,43 @@ struct PostCell: View {
     /// line with the replies hanging off it.
     private var subBox: some View {
         Group {
-            if isSubCollapsed {
+            if !classicPreviews.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(classicPreviews) { sub in
+                        Button {
+                            onOpenSubPost(sub)
+                        } label: {
+                            HStack(alignment: .top, spacing: 4) {
+                                Text(sub.author?.displayName ?? "匿名")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(OolongTheme.secondaryText)
+                                    .lineLimit(1)
+                                EmoticonText(contents: sub.contents, font: .system(size: 15), selectable: false)
+                                    .lineLimit(3)
+                                Text(sub.createdDate.relativeDescription)
+                                    .font(.caption2)
+                                    .foregroundStyle(OolongTheme.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressButtonStyle(scale: 0.99))
+                    }
+                    if post.subPostNumber > classicPreviews.count {
+                        Button(action: onExpand) {
+                            Text("展开全部 \(post.subPostNumber) 条回复")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressButtonStyle(scale: 0.99))
+                        .foregroundStyle(OolongTheme.accentText)
+                    }
+                }
+                .padding(10)
+                .transition(OolongMotion.swap)
+            } else if isSubCollapsed {
                 Button(action: onExpand) {
                     HStack(spacing: 6) {
                         HStack(spacing: -6) {

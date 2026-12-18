@@ -6,6 +6,9 @@ struct SubPostsView: View {
     let threadId: Int64
     let forumId: Int64
     let post: PostModel
+    /// The reply tapped in the classic preview block, if any: the page opens
+    /// scrolled to it and lights it up, as upstream does.
+    var targetSubId: Int64? = nil
 
     @EnvironmentObject private var account: AccountModel
     @ObservedObject private var settings = SettingsStore.shared
@@ -17,8 +20,20 @@ struct SubPostsView: View {
     @State private var errorMessage: String?
     @State private var agreedPosts: Set<Int64> = []
     @State private var viewerRequest: ViewerRequest?
+    @State private var highlightedId: Int64?
+    @State private var didLocate = false
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list
+                .task {
+                    if subs.isEmpty { await loadMore() }
+                    locateTarget(proxy)
+                }
+        }
+    }
+
+    private var list: some View {
         List {
             if let errorMessage {
                 ErrorBanner(message: errorMessage) {
@@ -48,6 +63,8 @@ struct SubPostsView: View {
                         viewerRequest = ViewerRequest(images: images, startIndex: index)
                     }
                 )
+                .id(sub.id)
+                .listRowBackground(highlightedId == sub.id ? OolongTheme.accentSoft : Color.clear)
                 .task {
                     if sub.id == subs.last?.id { await loadMore() }
                 }
@@ -72,14 +89,31 @@ struct SubPostsView: View {
         .navigationTitle("\(post.floor) 楼的回复")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await reload() }
-        .task {
-            if subs.isEmpty { await loadMore() }
-        }
         .fullScreenCover(item: $viewerRequest) { request in
             PhotoViewer(images: request.images, startIndex: request.startIndex)
         }
 
         .modifier(PushDepthReporter())
+    }
+
+    /// After the first page loads, bring the tapped reply into view and light
+    /// it up briefly. Looked for on the first page only, as upstream does: a
+    /// reply the floor brought with it is there, and a later page must not
+    /// pull the list away.
+    private func locateTarget(_ proxy: ScrollViewProxy) {
+        guard !didLocate, let targetSubId else { return }
+        didLocate = true
+        guard subs.contains(where: { $0.id == targetSubId }) else { return }
+        highlightedId = targetSubId
+        Task { @MainActor in
+            // Let the list lay the rows out before scrolling to one of them.
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            withAnimation(OolongMotion.settle) {
+                proxy.scrollTo(targetSubId, anchor: .center)
+            }
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            withAnimation(OolongMotion.fadeOut) { highlightedId = nil }
+        }
     }
 
     private func reload() async {
