@@ -263,6 +263,11 @@ struct MeView: View {
             menuLink(icon: "arrow.down.circle", title: "离线帖子") {
                 OfflineThreadsPage()
             }
+            if account.isSignedIn {
+                menuLink(icon: "doc.text", title: "草稿箱") {
+                    DraftsView()
+                }
+            }
             menuLink(icon: "gearshape", title: "设置") {
                 SettingsView()
             }

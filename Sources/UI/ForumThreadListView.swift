@@ -362,7 +362,7 @@ struct ForumThreadListView: View {
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .composer:
-                NewThreadComposer(forumId: forum?.id ?? 0, forumName: forumName) { _ in
+                NewThreadComposer(forumId: forum?.id ?? 0, forumName: forumName, tabs: tabs) { _ in
                     Task { await reload() }
                 }
                 .environmentObject(account)

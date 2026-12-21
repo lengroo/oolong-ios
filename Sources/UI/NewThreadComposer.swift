@@ -8,7 +8,12 @@ struct NewThreadComposer: View {
     let forumId: Int64
     let forumName: String
     let onPosted: (Int64) -> Void
+    /// The forum's postable tabs, when the list that opened this knew them.
+    var tabs: [ForumTab] = []
+    /// A draft being continued from the drafts list, restored once.
+    var draft: Draft?
 
+    @EnvironmentObject private var account: AccountModel
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var settings = SettingsStore.shared
 
@@ -18,11 +23,17 @@ struct NewThreadComposer: View {
     @State private var errorMessage: String?
     @State private var showEmoticons = false
     @State private var picked: [PhotosPickerItem] = []
+    @State private var pickedData: [Data] = []
+    @State private var hiddenFromProfile = false
+    @State private var statement: ThreadStatement?
+    @State private var selectedTab: ForumTab?
+    @State private var draftKey: String?
+    @State private var restored = false
+    @State private var showSaveConfirm = false
     @State private var uploading = false
     /// The captcha the server asked for, and the answer it gave back once passed.
     @State private var captcha: CaptchaChallenge?
     @State private var captchaAnswer: CaptchaAnswer?
-    @State private var showDiscardConfirm = false
 
     /// Whether the sheet holds an unsent title or text: swiping it away with a
     /// draft discards the draft, so the swipe is blocked and Cancel asks first.
@@ -62,6 +73,35 @@ struct NewThreadComposer: View {
                     .foregroundStyle(OolongTheme.secondaryText)
                     .padding(.horizontal)
 
+                HStack(spacing: 8) {
+                    if !tabs.isEmpty {
+                        Menu {
+                            Button("不选分区") { selectedTab = nil }
+                            ForEach(tabs) { tab in
+                                Button(tab.tabName) { selectedTab = tab }
+                            }
+                        } label: {
+                            optionCapsule(selectedTab?.tabName ?? "分区")
+                        }
+                    }
+                    Menu {
+                        Button("全场景可见") { hiddenFromProfile = false }
+                        Button("个人主页不可见") { hiddenFromProfile = true }
+                    } label: {
+                        optionCapsule(hiddenFromProfile ? "主页不可见" : "全场景可见", icon: hiddenFromProfile ? "eye.slash" : "eye")
+                    }
+                    Menu {
+                        Button("不声明") { statement = nil }
+                        ForEach(ThreadStatement.allCases, id: \.self) { item in
+                            Button(item.rawValue) { statement = item }
+                        }
+                    } label: {
+                        optionCapsule(statement?.shortName ?? "声明", icon: "seal")
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal)
+
                 ZStack(alignment: .topLeading) {
                     TextEditor(text: $content)
                         .font(.body)
@@ -79,6 +119,12 @@ struct NewThreadComposer: View {
                 }
                 .padding(.horizontal)
 
+                MentionCandidates(text: content, participants: []) { user in
+                    if let updated = MentionCode.insert(user, into: content) {
+                        content = updated
+                    }
+                }
+
                 if showEmoticons {
                     EmoticonPicker { token in
                         content += token
@@ -91,11 +137,11 @@ struct NewThreadComposer: View {
                         .transition(.opacity)
                 }
 
-                if !picked.isEmpty && !uploading {
+                if !pickedData.isEmpty && !uploading {
                     Button {
                         Task { await uploadPicked() }
                     } label: {
-                        Label("上传 \(picked.count) 张图片", systemImage: "arrow.up.circle")
+                        Label("上传 \(pickedData.count) 张图片", systemImage: "arrow.up.circle")
                     }
                     .padding(.horizontal)
                     .transition(.opacity)
@@ -105,13 +151,13 @@ struct NewThreadComposer: View {
             }
             .padding(.top, 8)
             .animation(OolongMotion.fadeIn, value: errorMessage)
-            .animation(OolongMotion.fadeIn, value: picked.isEmpty)
+            .animation(OolongMotion.fadeIn, value: pickedData.isEmpty)
             .navigationTitle("发帖")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
-                        if hasDraft { showDiscardConfirm = true } else { dismiss() }
+                        if hasDraft { showSaveConfirm = true } else { dismiss() }
                     }
                 }
                 ToolbarItem(placement: .bottomBar) {
@@ -126,6 +172,17 @@ struct NewThreadComposer: View {
                             ToggleIcon(checked: showEmoticons, on: "face.smiling.fill", off: "face.smiling")
                         }
                         .accessibilityLabel("表情")
+                        Button {
+                            showEmoticons = false
+                            if let last = content.last, last.isLetter || last.isNumber {
+                                content += " @"
+                            } else {
+                                content += "@"
+                            }
+                        } label: {
+                            Image(systemName: "at")
+                        }
+                        .accessibilityLabel("提到某人")
                         if uploading {
                             ProgressView().controlSize(.small)
                         }
@@ -144,13 +201,32 @@ struct NewThreadComposer: View {
                     .buttonStyle(.borderedProminent)
                     .tint(OolongTheme.accentDeep)
                     .animation(OolongMotion.fadeIn, value: isSending)
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending)
+                    .disabled(content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending)
                 }
             }
             .interactiveDismissDisabled(hasDraft)
-            .confirmationDialog("放弃这篇草稿？", isPresented: $showDiscardConfirm) {
-                Button("放弃", role: .destructive) { dismiss() }
+            .confirmationDialog("保存为草稿？", isPresented: $showSaveConfirm) {
+                Button("保存草稿") {
+                    saveDraft()
+                    dismiss()
+                }
+                Button("不保存", role: .destructive) {
+                    if let draftKey { DraftStore.shared.delete(key: draftKey) }
+                    dismiss()
+                }
                 Button("取消", role: .cancel) {}
+            }
+            .task { restoreDraft() }
+            .onChange(of: picked) { items in
+                Task {
+                    var loaded: [Data] = []
+                    for item in items {
+                        if let data = try? await item.loadTransferable(type: Data.self) {
+                            loaded.append(data)
+                        }
+                    }
+                    pickedData = loaded
+                }
             }
             .sheet(item: $captcha) { challenge in
                 CaptchaView(challenge: challenge) { vcode in
@@ -167,13 +243,12 @@ struct NewThreadComposer: View {
     /// Uploads the picked pictures and drops their tokens into the text, in the order picked.
     /// Chooses the pictures and drops their tokens into the text. It does not send.
     private func uploadPicked() async {
-        guard !picked.isEmpty else { return }
+        guard !pickedData.isEmpty else { return }
         uploading = true
         defer { uploading = false }
-        for item in picked {
+        for data in pickedData {
             do {
-                guard let data = try await item.loadTransferable(type: Data.self),
-                      let image = UIImage(data: data) else { continue }
+                guard let image = UIImage(data: data) else { continue }
                 let token = try await ImageUploader.upload(
                     image: image,
                     forumName: forumName,
@@ -186,11 +261,57 @@ struct NewThreadComposer: View {
             }
         }
         picked = []
+        pickedData = []
+    }
+
+    private func optionCapsule(_ title: String, icon: String? = nil) -> some View {
+        HStack(spacing: 4) {
+            if let icon { Image(systemName: icon) }
+            Text(title)
+        }
+        .font(.caption)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(OolongTheme.card, in: Capsule())
+        .foregroundStyle(.primary)
+    }
+
+    private func restoreDraft() {
+        guard !restored else { return }
+        restored = true
+        guard let draft else { return }
+        draftKey = draft.key
+        title = draft.title
+        content = draft.text
+        hiddenFromProfile = draft.hiddenFromProfile
+        statement = draft.statement
+        if let tabId = draft.tabId {
+            selectedTab = tabs.first { $0.tabId == tabId }
+                ?? ForumTab(tabId: tabId, tabName: draft.tabName, tabType: 15)
+        }
+        pickedData = DraftStore.shared.pictureData(draft)
+    }
+
+    private func saveDraft() {
+        let owner = account.session?.uid ?? ""
+        let key = draftKey ?? "\(owner)/thread/\(UUID().uuidString)"
+        draftKey = key
+        var saved = Draft(key: key, owner: owner, kind: .newThread)
+        saved.forumId = forumId
+        saved.forumName = forumName
+        saved.title = title
+        saved.text = content
+        saved.hiddenFromProfile = hiddenFromProfile
+        saved.statement = statement
+        saved.tabId = selectedTab?.tabId
+        saved.tabName = selectedTab?.tabName ?? ""
+        saved.pictureFiles = DraftStore.shared.storePictures(pickedData, key: key)
+        DraftStore.shared.save(saved)
     }
 
     private func send() async {
         // Pictures picked but not yet uploaded go up first, so a send never drops them.
-        if !picked.isEmpty { await uploadPicked() }
+        if !pickedData.isEmpty { await uploadPicked() }
         isSending = true
         errorMessage = nil
         defer { isSending = false }
@@ -200,11 +321,16 @@ struct NewThreadComposer: View {
                 forumName: forumName,
                 title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                 content: content.trimmingCharacters(in: .whitespacesAndNewlines),
+                hiddenFromProfile: hiddenFromProfile,
+                statement: statement,
+                tab: selectedTab,
+                nameShow: account.user?.displayName ?? "",
                 vcode: captchaAnswer?.vcode,
                 vcodeMd5: captchaAnswer?.vcodeMd5,
                 vcodeType: captchaAnswer?.vcodeType
             )
             captchaAnswer = nil
+            if let draftKey { DraftStore.shared.delete(key: draftKey) }
             onPosted(tid)
             dismiss()
         } catch let error as CaptchaRequired {

@@ -55,33 +55,83 @@ extension PbDecode {
         )
     }
 
-    /// ForumRuleDetailResponseData: rule 1 (title 1, content 2).
+    /// ForumRuleDetailResponseData: title 3, preface 4, rules 5 (old shape,
+    /// title 1 + repeated PbContent 2), publish_time 10, sections 14 (new
+    /// shape: title 1 + paragraphs 2, each paragraph repeated PbContent 1).
+    /// Sections replace rules entirely when present — the site's own rules
+    /// come first — and rules are only the fallback for older responses.
     static func forumRuleText(_ bytes: [UInt8]) -> String {
         var reader = ProtoReader(bytes)
         var title = ""
-        var content = ""
+        var preface = ""
+        var publishTime = ""
+        var sections: [(title: String, paragraphs: [String])] = []
+        var rules: [(title: String, body: String)] = []
         while let tag = reader.nextTag() {
-            if tag.field == 2, tag.wire == .lengthDelimited {
-                var inner = ProtoReader(reader.readBytes())
-                while let nested = inner.nextTag() {
-                    if nested.field == 1, nested.wire == .lengthDelimited {
-                        var rule = ProtoReader(inner.readBytes())
-                        while let leaf = rule.nextTag() {
-                            switch (leaf.field, leaf.wire) {
-                            case (1, .lengthDelimited): title = rule.readString()
-                            case (2, .lengthDelimited): content = rule.readString()
-                            default: rule.skip(leaf.wire)
-                            }
-                        }
-                    } else {
-                        inner.skip(nested.wire)
-                    }
-                }
-            } else {
+            guard tag.field == 2, tag.wire == .lengthDelimited else {
                 reader.skip(tag.wire)
+                continue
+            }
+            var inner = ProtoReader(reader.readBytes())
+            while let nested = inner.nextTag() {
+                switch (nested.field, nested.wire) {
+                case (3, .lengthDelimited): title = inner.readString()
+                case (4, .lengthDelimited): preface = inner.readString()
+                case (10, .lengthDelimited): publishTime = inner.readString()
+                case (5, .lengthDelimited):
+                    var rule = ProtoReader(inner.readBytes())
+                    var ruleTitle = ""
+                    var pieces: [String] = []
+                    while let leaf = rule.nextTag() {
+                        switch (leaf.field, leaf.wire) {
+                        case (1, .lengthDelimited): ruleTitle = rule.readString()
+                        case (2, .lengthDelimited): pieces.append(richContent(rule.readBytes()).text)
+                        default: rule.skip(leaf.wire)
+                        }
+                    }
+                    rules.append((ruleTitle, pieces.joined()))
+                case (14, .lengthDelimited):
+                    var section = ProtoReader(inner.readBytes())
+                    var sectionTitle = ""
+                    var paragraphs: [String] = []
+                    while let leaf = section.nextTag() {
+                        switch (leaf.field, leaf.wire) {
+                        case (1, .lengthDelimited): sectionTitle = section.readString()
+                        case (2, .lengthDelimited):
+                            var paragraph = ProtoReader(section.readBytes())
+                            var pieces: [String] = []
+                            while let piece = paragraph.nextTag() {
+                                if piece.field == 1, piece.wire == .lengthDelimited {
+                                    pieces.append(richContent(paragraph.readBytes()).text)
+                                } else {
+                                    paragraph.skip(piece.wire)
+                                }
+                            }
+                            paragraphs.append(pieces.joined())
+                        default: section.skip(leaf.wire)
+                        }
+                    }
+                    sections.append((sectionTitle, paragraphs))
+                default: inner.skip(nested.wire)
+                }
             }
         }
-        return [title, content].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        var blocks: [String] = []
+        if !title.isEmpty { blocks.append(title) }
+        if !publishTime.isEmpty { blocks.append(publishTime) }
+        if !preface.isEmpty { blocks.append(preface) }
+        if !sections.isEmpty {
+            for section in sections {
+                if !section.title.isEmpty { blocks.append(section.title) }
+                blocks.append(contentsOf: section.paragraphs.filter { !$0.isEmpty })
+            }
+        } else {
+            for rule in rules {
+                if !rule.title.isEmpty { blocks.append(rule.title) }
+                if !rule.body.isEmpty { blocks.append(rule.body) }
+            }
+        }
+        return blocks.joined(separator: "\n\n")
     }
 
     // MARK: - 用户主页 c/u/user/profile

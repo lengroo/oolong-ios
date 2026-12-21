@@ -11,6 +11,10 @@ struct ReplyComposer: View {
     /// thread page can show it — without this the new reply only appears after
     /// a manual refresh.
     let onSent: ((AddPostResult) -> Void)?
+    /// The thread's participants, offered first in the @ list.
+    var participants: [(user: TiebaUser, role: String)] = []
+    /// The thread's title, kept on the draft for the drafts list.
+    var threadTitle: String = ""
 
     @EnvironmentObject private var account: AccountModel
     @Environment(\.dismiss) private var dismiss
@@ -21,24 +25,22 @@ struct ReplyComposer: View {
     @State private var errorMessage: String?
     @State private var showEmoticons = false
     @State private var picked: [PhotosPickerItem] = []
+    /// Picked pictures as data, so a draft can keep them before upload.
+    @State private var pickedData: [Data] = []
+    @State private var restored = false
     @State private var uploading = false
     /// The captcha the server asked for, and the answer it gave back once passed.
     @State private var captcha: CaptchaChallenge?
     @State private var captchaAnswer: CaptchaAnswer?
-    @State private var showDiscardConfirm = false
 
-    /// Whether the sheet holds unsent text: swiping it away with a draft
-    /// discards the draft, so the swipe is blocked and Cancel asks first.
-    private var hasDraft: Bool {
-        !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    init(threadId: Int64, forumId: Int64, forumName: String, replyTo: PostModel?, onSent: ((AddPostResult) -> Void)? = nil) {
+    init(threadId: Int64, forumId: Int64, forumName: String, replyTo: PostModel?, onSent: ((AddPostResult) -> Void)? = nil, participants: [(user: TiebaUser, role: String)] = [], threadTitle: String = "") {
         self.threadId = threadId
         self.forumId = forumId
         self.forumName = forumName
         self.replyTo = replyTo
         self.onSent = onSent
+        self.participants = participants
+        self.threadTitle = threadTitle
     }
 
     var body: some View {
@@ -88,6 +90,12 @@ struct ReplyComposer: View {
                 }
                 .padding(.horizontal)
 
+                MentionCandidates(text: content, participants: participants) { user in
+                    if let updated = MentionCode.insert(user, into: content) {
+                        content = updated
+                    }
+                }
+
                 if showEmoticons {
                     EmoticonPicker { token in
                         content += token
@@ -100,11 +108,11 @@ struct ReplyComposer: View {
                         .transition(.opacity)
                 }
 
-                if !picked.isEmpty && !uploading {
+                if !pickedData.isEmpty && !uploading {
                     Button {
                         Task { await uploadPicked() }
                     } label: {
-                        Label("上传 \(picked.count) 张图片", systemImage: "arrow.up.circle")
+                        Label("上传 \(pickedData.count) 张图片", systemImage: "arrow.up.circle")
                     }
                     .padding(.horizontal)
                     .transition(.opacity)
@@ -114,14 +122,12 @@ struct ReplyComposer: View {
             }
             .padding(.top, 8)
             .animation(OolongMotion.fadeIn, value: errorMessage)
-            .animation(OolongMotion.fadeIn, value: picked.isEmpty)
+            .animation(OolongMotion.fadeIn, value: pickedData.isEmpty)
             .navigationTitle("回复")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
-                        if hasDraft { showDiscardConfirm = true } else { dismiss() }
-                    }
+                    Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .bottomBar) {
                     HStack {
@@ -135,6 +141,17 @@ struct ReplyComposer: View {
                             ToggleIcon(checked: showEmoticons, on: "face.smiling.fill", off: "face.smiling")
                         }
                         .accessibilityLabel("表情")
+                        Button {
+                            showEmoticons = false
+                            if let last = content.last, last.isLetter || last.isNumber {
+                                content += " @"
+                            } else {
+                                content += "@"
+                            }
+                        } label: {
+                            Image(systemName: "at")
+                        }
+                        .accessibilityLabel("提到某人")
                         if uploading {
                             ProgressView().controlSize(.small)
                         }
@@ -156,10 +173,29 @@ struct ReplyComposer: View {
                     .disabled(content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending)
                 }
             }
-            .interactiveDismissDisabled(hasDraft)
-            .confirmationDialog("放弃这篇草稿？", isPresented: $showDiscardConfirm) {
-                Button("放弃", role: .destructive) { dismiss() }
-                Button("取消", role: .cancel) {}
+            .task {
+                restoreDraft()
+            }
+            .task(id: content) {
+                guard restored else { return }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled else { return }
+                saveDraft()
+            }
+            .onChange(of: picked) { items in
+                Task {
+                    var loaded: [Data] = []
+                    for item in items {
+                        if let data = try? await item.loadTransferable(type: Data.self) {
+                            loaded.append(data)
+                        }
+                    }
+                    pickedData = loaded
+                    saveDraft()
+                }
+            }
+            .onDisappear {
+                if restored { saveDraft() }
             }
             .sheet(item: $captcha) { challenge in
                 CaptchaView(challenge: challenge) { vcode in
@@ -176,13 +212,12 @@ struct ReplyComposer: View {
     /// Uploads the picked pictures and drops their tokens into the text, in the order picked.
     /// Chooses the pictures and drops their tokens into the text. It does not send.
     private func uploadPicked() async {
-        guard !picked.isEmpty else { return }
+        guard !pickedData.isEmpty else { return }
         uploading = true
         defer { uploading = false }
-        for item in picked {
+        for data in pickedData {
             do {
-                guard let data = try await item.loadTransferable(type: Data.self),
-                      let image = UIImage(data: data) else { continue }
+                guard let image = UIImage(data: data) else { continue }
                 let token = try await ImageUploader.upload(
                     image: image,
                     forumName: forumName,
@@ -195,11 +230,50 @@ struct ReplyComposer: View {
             }
         }
         picked = []
+        pickedData = []
+    }
+
+    private var draftKey: String {
+        DraftStore.replyKey(
+            owner: account.session?.uid ?? "",
+            threadId: threadId,
+            postId: replyTo?.id ?? 0
+        )
+    }
+
+    private func restoreDraft() {
+        guard !restored else { return }
+        restored = true
+        guard content.isEmpty,
+              let draft = DraftStore.shared.replyDraft(threadId: threadId, postId: replyTo?.id ?? 0)
+        else { return }
+        content = draft.text
+        pickedData = DraftStore.shared.pictureData(draft)
+    }
+
+    private func saveDraft() {
+        var draft = Draft(
+            key: draftKey,
+            owner: account.session?.uid ?? "",
+            kind: replyTo == nil ? .replyThread : .replyFloor
+        )
+        draft.forumId = forumId
+        draft.forumName = forumName
+        draft.threadId = threadId
+        draft.postId = replyTo?.id ?? 0
+        draft.threadTitle = threadTitle
+        draft.floor = replyTo?.floor ?? 0
+        draft.replyToName = replyTo?.author?.displayName ?? ""
+        draft.replyToPortrait = replyTo?.author?.portrait ?? ""
+        draft.replyUserId = replyTo?.author?.id ?? 0
+        draft.text = content
+        draft.pictureFiles = DraftStore.shared.storePictures(pickedData, key: draftKey)
+        DraftStore.shared.save(draft)
     }
 
     private func send() async {
         // Pictures picked but not yet uploaded go up first, so a send never drops them.
-        if !picked.isEmpty { await uploadPicked() }
+        if !pickedData.isEmpty { await uploadPicked() }
         isSending = true
         errorMessage = nil
         defer { isSending = false }
@@ -218,6 +292,9 @@ struct ReplyComposer: View {
                 vcodeType: captchaAnswer?.vcodeType
             )
             captchaAnswer = nil
+            content = ""
+            pickedData = []
+            DraftStore.shared.delete(key: draftKey)
             onSent?(result)
             dismiss()
         } catch let error as CaptchaRequired {

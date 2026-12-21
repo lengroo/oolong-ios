@@ -354,34 +354,92 @@ final class OolongAPI {
         return result
     }
 
-    /// A new thread: c/c/thread/add, the form endpoint that takes a title. The protobuf
-    /// addPost has no title field, and upstream has no new-thread UI at all, so this is
-    /// the port's own addition — the endpoint and fields are the client's thread-add call
-    /// (BDUSS, kw, fid, title, content, tbs), and checkJson already throws on a
-    /// non-zero error_code. Returns the new thread's id.
-    /// The vcode fields are the answer to a captcha the server asked for, sent back
-    /// with the retried request — the same three the reply path sends (protobuf 13/14/15),
-    /// as form fields here. Their names for thread/add are inferred from that path and
-    /// not yet confirmed against a live captcha demand.
-    func addThread(forumId: Int64, forumName: String, title: String, content: String, tbs: String? = nil, vcode: String? = nil, vcodeMd5: String? = nil, vcodeType: String? = nil) async throws -> Int64 {
+    /// A new thread: c/c/thread/add?cmd=309730, the protobuf call upstream
+    /// sends (AddThreadRequestData), with the ext JSON carrying need_image,
+    /// is_hide and the optional content declaration. Returns the new tid.
+    /// The vcode fields (13/14/15) are the answer to a captcha the server
+    /// asked for, sent back with the retried request.
+    func addThread(
+        forumId: Int64,
+        forumName: String,
+        title: String,
+        content: String,
+        hiddenFromProfile: Bool = false,
+        statement: ThreadStatement? = nil,
+        tab: ForumTab? = nil,
+        nameShow: String = "",
+        vcode: String? = nil,
+        vcodeMd5: String? = nil,
+        vcodeType: String? = nil
+    ) async throws -> Int64 {
         guard params.session != nil else { throw TiebaClientError.notLoggedIn }
-        var business: [(String, String)] = [
-            ("fid", String(forumId)),
-            ("kw", forumName),
-            ("title", title),
-            ("content", content),
-        ]
-        if let tbs { business.append(("tbs", tbs)) }
-        if let vcode { business.append(("vcode", vcode)) }
-        if let vcodeMd5 { business.append(("vcode_md5", vcodeMd5)) }
-        if let vcodeType { business.append(("vcode_type", vcodeType)) }
-        let data = try await client.postForm(.form, path: "c/c/thread/add", params: business, includeTbs: tbs == nil, withSig: true)
-        let object = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        let inner = object["data"] as? [String: Any] ?? [:]
-        if let text = inner["tid"] as? String, let id = Int64(text) { return id }
-        if let id = inner["tid"] as? Int64 { return id }
-        if let number = inner["tid"] as? NSNumber { return number.int64Value }
-        throw TiebaClientError.unreadable("发帖成功了，但没拿到新帖的编号")
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var ext = "{\"need_image\":\(content.contains("#(pic,") ? 1 : 0),\"is_hide\":\(hiddenFromProfile ? 1 : 0),\"need_follow_forum\":0"
+        if let statement { ext += ",\"content_statement\":\"\(statement.rawValue)\"" }
+        ext += "}"
+
+        var data = ProtoWriter()
+        data.message(1, params.commonRequest(.proto, includeTbs: true))
+        data.string(3, "")
+        data.string(4, "")
+        data.string(6, "1")
+        data.string(7, "0")
+        data.string(9, "0")
+        data.string(10, "0")
+        data.string(13, vcode ?? "")
+        data.string(14, vcodeMd5 ?? "")
+        data.string(15, vcodeType ?? "")
+        data.string(16, "12")
+        data.string(18, "1")
+        data.string(19, content)
+        data.string(26, String(forumId))
+        data.string(27, forumName)
+        data.string(29, hiddenFromProfile ? "1" : "0")
+        data.string(38, trimmedTitle)
+        data.string(41, trimmedTitle.isEmpty ? "1" : "0")
+        data.string(60, tab?.tabName ?? "")
+        data.string(61, tab.map { String($0.tabId) } ?? "")
+        data.string(62, tab == nil ? "" : "1")
+        data.string(75, nameShow)
+        data.string(77, "0")
+        data.int32(80, 0)
+        data.int32(87, 0)
+        data.string(96, ext)
+
+        var request = ProtoWriter()
+        request.message(1, data.data)
+
+        let fields = FormSignature.signedParams(params.form(.proto), withSig: false)
+        let bytes = try await client.postProtobuf(.proto, path: "c/c/thread/add?cmd=309730&format=protobuf", message: request.data, fields: fields)
+        let result = PbDecode.addPost(bytes)
+        if let captcha = result.captcha {
+            throw CaptchaRequired(challenge: captcha)
+        }
+        guard result.threadId != 0 else {
+            throw TiebaClientError.unreadable("发帖成功了，但没拿到新帖的编号")
+        }
+        return result.threadId
+    }
+
+    /// Whom the account can mention: c/u/follow/atSearchUserList. An empty
+    /// word lists the people the account follows; a word searches by name.
+    func mentionable(word: String) async throws -> [TiebaUser] {
+        var business: [(String, String)] = [("rn", "100")]
+        if !word.isEmpty { business.append(("word", word)) }
+        let data = try await client.postForm(.form, path: "c/u/follow/atSearchUserList", params: business, withSig: false)
+        let object = JSONBody.object(data)
+        let list = object["user_list"] as? [[String: Any]] ?? []
+        return list.compactMap { entry in
+            let id = JSONBody.int64(entry["id"])
+            guard id != 0 else { return nil }
+            let name = JSONBody.string(entry["name"])
+            var nameShow = JSONBody.string(entry["name_show"])
+            if nameShow == name { nameShow = "" }
+            return TiebaUser(
+                id: id, name: name, nameShow: nameShow,
+                portrait: JSONBody.string(entry["portrait"]), level: 0
+            )
+        }
     }
 
     // MARK: - 图片上传 c/s/uploadPicture

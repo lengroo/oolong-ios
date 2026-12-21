@@ -279,6 +279,10 @@ struct PhotoViewer: View {
     @State private var index: Int
     @State private var dragX: CGFloat = 0
     @State private var zoomed = false
+    /// The current picture's zoom and pan, lifted so the page drag can tell
+    /// when a zoomed picture is at its edge and the drag should turn the page.
+    @State private var zoomScale: CGFloat = 1
+    @State private var zoomBaseOffsetX: CGFloat = 0
     /// How far a drag down has carried the picture toward closing the viewer.
     @State private var dismissOffset: CGSize = .zero
     /// Whether a drag down has committed to closing (clearly downward).
@@ -420,7 +424,7 @@ struct PhotoViewer: View {
                         let hi = min(images.count - 1, index + 1)
                         HStack(spacing: 0) {
                             ForEach(lo...hi, id: \.self) { offset in
-                                PhotoPage(content: images[offset], zoomed: $zoomed, containerSize: proxy.size, scrollAtTop: $longAtTop, isCurrent: offset == index)
+                                PhotoPage(content: images[offset], zoomed: $zoomed, zoomScale: $zoomScale, zoomBaseOffsetX: $zoomBaseOffsetX, containerSize: proxy.size, scrollAtTop: $longAtTop, isCurrent: offset == index)
                                     .frame(width: proxy.size.width, height: proxy.size.height)
                             }
                         }
@@ -452,6 +456,8 @@ struct PhotoViewer: View {
             .statusBarHidden()
             .onChange(of: index) { _ in
                 zoomed = false
+                zoomScale = 1
+                zoomBaseOffsetX = 0
                 withAnimation(OolongMotion.fadeOut) { notice = nil }
                 // Near the end of the pictures loaded so far: fetch the next page now,
                 // so the swipe after this one still has a picture waiting.
@@ -472,25 +478,47 @@ struct PhotoViewer: View {
     private func pageDrag(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 10)
             .onChanged { value in
-                guard !zoomed, images.count > 1 else { return }
+                guard images.count > 1 else { return }
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                let atStart = index == 0 && value.translation.width > 0
-                let atEnd = index == images.count - 1 && value.translation.width < 0
-                dragX = (atStart || atEnd) ? value.translation.width * 0.4 : value.translation.width
+                // While zoomed the drag pans the picture; only the part past
+                // its edge carries into the page drag, so pushing against
+                // the edge turns the page and nothing else does.
+                var effective = value.translation.width
+                if zoomed {
+                    let maxPan = max(0, (width * zoomScale - width) / 2)
+                    let wanted = zoomBaseOffsetX + value.translation.width
+                    effective = wanted - min(maxPan, max(-maxPan, wanted))
+                }
+                let atStart = index == 0 && effective > 0
+                let atEnd = index == images.count - 1 && effective < 0
+                dragX = (atStart || atEnd) ? effective * 0.4 : effective
             }
             .onEnded { value in
-                guard !zoomed, images.count > 1 else { return }
-                let predicted = value.predictedEndTranslation.width
+                guard images.count > 1 else { return }
+                var effective = value.translation.width
+                var predicted = value.predictedEndTranslation.width
+                if zoomed {
+                    let maxPan = max(0, (width * zoomScale - width) / 2)
+                    let wanted = zoomBaseOffsetX + value.translation.width
+                    effective = wanted - min(maxPan, max(-maxPan, wanted))
+                    let wantedEnd = zoomBaseOffsetX + predicted
+                    predicted = wantedEnd - min(maxPan, max(-maxPan, wantedEnd))
+                    // A drag that never reached the edge was a pan, not a page turn.
+                    if effective == 0 {
+                        withAnimation(OolongMotion.page) { dragX = 0 }
+                        return
+                    }
+                }
                 var next = index
-                if value.translation.width < -80 || predicted < -width * 0.4 {
+                if effective < -80 || predicted < -width * 0.4 {
                     next = min(index + 1, images.count - 1)
-                } else if value.translation.width > 80 || predicted > width * 0.4 {
+                } else if effective > 80 || predicted > width * 0.4 {
                     next = max(index - 1, 0)
                 }
                 // Swiping left on the last picture is a request for more: the next
                 // page of replies may hold pictures this viewer has not loaded yet,
                 // and a failed fetch gets its retry here.
-                if next == index, index == images.count - 1, value.translation.width < -80 {
+                if next == index, index == images.count - 1, effective < -80 {
                     Task { await loadMoreReplies() }
                 }
                 withAnimation(OolongMotion.page) {
@@ -663,6 +691,8 @@ struct PhotoViewer: View {
 struct PhotoPage: View {
     let content: RichContent
     @Binding var zoomed: Bool
+    @Binding var zoomScale: CGFloat
+    @Binding var zoomBaseOffsetX: CGFloat
     /// The viewer's size: a picture is long when, shown across this width, it is
     /// taller than this height — upstream's TallReadMode rule, not a fixed ratio.
     let containerSize: CGSize
@@ -723,7 +753,7 @@ struct PhotoPage: View {
                     if value { scrollAtTop = scrollMinY >= -1 }
                 }
             } else {
-                ZoomableImage(url: content.fullImageURL, zoomed: $zoomed, onLoaded: { image in loadedSize = image.size })
+                ZoomableImage(url: content.fullImageURL, zoomed: $zoomed, externalScale: $zoomScale, baseOffsetX: $zoomBaseOffsetX, containerSize: containerSize, onLoaded: { image in loadedSize = image.size })
                     .onAppear { if isCurrent { scrollAtTop = true } }
                     .onChange(of: isCurrent) { value in
                         if value { scrollAtTop = true }
@@ -748,6 +778,10 @@ private struct ScrollTopKey: PreferenceKey {
 struct ZoomableImage: View {
     let url: URL?
     @Binding var zoomed: Bool
+    /// The scale and settled pan, reported to the viewer for edge paging.
+    @Binding var externalScale: CGFloat
+    @Binding var baseOffsetX: CGFloat
+    var containerSize: CGSize = .zero
     var onLoaded: ((UIImage) -> Void)? = nil
 
     @State private var scale: CGFloat = 1
@@ -765,7 +799,11 @@ struct ZoomableImage: View {
         }
         // A pinch that ends barely zoomed (1.01–1.05×) looks unzoomed but used to
         // keep `zoomed` true, which blocked drag-to-close until the next page.
-        .onChange(of: scale) { value in zoomed = value > 1.05 }
+        .onChange(of: scale) { value in
+            zoomed = value > 1.05
+            externalScale = value
+        }
+        .onChange(of: baseOffset) { value in baseOffsetX = value.width }
     }
 
     /// The picture, zoom and double-tap. The pan drag is NOT attached here: body adds it only
@@ -802,9 +840,13 @@ struct ZoomableImage: View {
     private var panGesture: some Gesture {
         DragGesture()
             .onChanged { value in
+                // The pan stops at the picture's edge; pushing past it is
+                // the viewer's page drag, not more pan.
+                let maxX = max(0, (containerSize.width * scale - containerSize.width) / 2)
+                let maxY = max(0, (containerSize.height * scale - containerSize.height) / 2)
                 offset = CGSize(
-                    width: baseOffset.width + value.translation.width,
-                    height: baseOffset.height + value.translation.height
+                    width: min(maxX, max(-maxX, baseOffset.width + value.translation.width)),
+                    height: min(maxY, max(-maxY, baseOffset.height + value.translation.height))
                 )
             }
             .onEnded { _ in baseOffset = offset }

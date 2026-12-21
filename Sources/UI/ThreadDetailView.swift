@@ -92,6 +92,26 @@ struct ThreadDetailView: View {
 
     private var current: ThreadSummary { threadInfo ?? thread }
     private var forumId: Int64 { current.forumId }
+
+    /// Whom the reply composer's @ list offers first: the thread author,
+    /// then each loaded floor's author with their floor as the role.
+    private var mentionParticipants: [(user: TiebaUser, role: String)] {
+        var result: [(user: TiebaUser, role: String)] = []
+        if let author = current.author {
+            result.append((author, "楼主"))
+        }
+        for post in posts {
+            if let author = post.author {
+                result.append((author, post.floor > 0 ? "\(post.floor) 楼" : ""))
+            }
+            for sub in post.subPosts {
+                if let author = sub.author {
+                    result.append((author, ""))
+                }
+            }
+        }
+        return result
+    }
     private var isOwnThread: Bool { current.author?.id == account.session?.uidValue }
     /// The first post, when it has loaded. The header renders it as the opening
     /// post, so the list below starts at the second floor instead of repeating it.
@@ -264,7 +284,7 @@ struct ThreadDetailView: View {
             case .composer(let replyTo):
                 ReplyComposer(threadId: current.id, forumId: forumId, forumName: forumName, replyTo: replyTo, onSent: { result in
                     Task { await didSendReply(result, replyTo: replyTo) }
-                })
+                }, participants: mentionParticipants, threadTitle: current.title)
                     .environmentObject(account)
             case .login:
                 WebLoginView().environmentObject(account)

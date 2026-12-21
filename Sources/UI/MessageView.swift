@@ -4,6 +4,7 @@ import SwiftUI
 /// capsule, the date sits under the name, and every row opens its thread.
 struct MessageView: View {
     enum Mode: String, CaseIterable {
+        case privateChat = "私信"
         case replyMe = "回复"
         case atMe = "提到"
         case agreeMe = "赞"
@@ -102,7 +103,7 @@ struct MessageView: View {
                     .listRowSeparator(.hidden)
                 }
 
-                if let errorMessage, feeds.isEmpty && agrees.isEmpty {
+                if selected != .privateChat, let errorMessage, feeds.isEmpty && agrees.isEmpty {
                     Section {
                         ErrorBanner(message: errorMessage) { Task { await reload() } }
                             .listRowInsets(EdgeInsets())
@@ -110,13 +111,15 @@ struct MessageView: View {
                     }
                 }
 
-                if isLoading && feeds.isEmpty && agrees.isEmpty {
+                if selected != .privateChat, isLoading && feeds.isEmpty && agrees.isEmpty {
                     ForEach(0..<5, id: \.self) { _ in
                         MessageSkeletonRow(overlapAvatars: selected == .agreeMe, showsContentText: selected != .agreeMe)
                     }
                 }
 
-                if selected == .agreeMe {
+                if selected == .privateChat {
+                    PrivateChatList()
+                } else if selected == .agreeMe {
                     if agrees.isEmpty && !isLoading {
                         EmptyHint(
                             title: "还没有人赞过你",
@@ -154,7 +157,7 @@ struct MessageView: View {
                 // error with a retry when a page failed, "没有更多了" when it is
                 // done. While more pages are still coming and nothing is loading,
                 // the row stays out of the way — the last row's .task loads them.
-                if !feeds.isEmpty || !agrees.isEmpty {
+                if selected != .privateChat, !feeds.isEmpty || !agrees.isEmpty {
                     if isLoading {
                         LoadMoreFooter(isLoading: true)
                             .listRowInsets(EdgeInsets())
@@ -231,6 +234,7 @@ struct MessageView: View {
     /// away another mode's list: each mode keeps its own cache, so a mode
     /// with data just shows it.
     private func loadModeIfNeeded() async {
+        guard selected != .privateChat else { return }
         if settings.feedAutoRefresh { await reload(); return }
         if feeds.isEmpty && agrees.isEmpty { await reload() }
     }
@@ -434,7 +438,7 @@ struct MessageView: View {
     }
 
     private func reload() async {
-        guard !isLoading else { return }
+        guard !isLoading, selected != .privateChat else { return }
         page = 0
         hasMore = true
         feeds = []
@@ -455,6 +459,8 @@ struct MessageView: View {
         do {
             let next = page + 1
             switch selected {
+            case .privateChat:
+                hasMore = false
             case .replyMe:
                 let result = try await FormAPI.shared.replyMe(page: next)
                 guard loadMode == selected else { return }

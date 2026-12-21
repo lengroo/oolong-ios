@@ -348,6 +348,12 @@ final class SettingsStore: ObservableObject {
         set { set(newValue, Keys.postOrReplyWarning) }
     }
 
+    /// Show the risk notice before the first private message.
+    var privateMessageWarning: Bool {
+        get { flag(Keys.privateMessageWarning, true) }
+        set { set(newValue, Keys.privateMessageWarning) }
+    }
+
     // MARK: - 屏蔽
 
     var blockVideo: Bool {
@@ -469,6 +475,7 @@ final class SettingsStore: ObservableObject {
         static let lastClipboardLink = "last_clipboard_link"
         static let picWatermarkType = "pic_watermark_type"
         static let postOrReplyWarning = "postOrReplyWarning"
+        static let privateMessageWarning = "privateMessageWarning"
         static let blockVideo = "blockVideo"
         static let blockActivity = "blockActivity"
         static let blockLowLevel = "blockLowLevel"
