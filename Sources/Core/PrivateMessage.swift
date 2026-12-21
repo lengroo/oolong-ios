@@ -248,6 +248,10 @@ final class ImSocket: @unchecked Sendable {
             self.connectTimeout?.cancel()
             self.connection?.cancel()
             self.connection = nil
+            // A connect still in flight must not hang forever: its
+            // continuation would otherwise never resume (the timeout
+            // that could have fired it was just cancelled above).
+            self.failConnect(PrivateMessageError.connection("私信连接已关闭"))
         }
     }
 
@@ -915,10 +919,11 @@ final class PrivateMessageStore: ObservableObject {
             state = .connecting
             let started = Date()
             do {
-                if let lastFailure, failures >= 3,
-                   Date().timeIntervalSince(lastFailure) < 300 {
-                    throw PrivateMessageError.connection("私信连接失败次数过多，稍后再试")
-                }
+                // No hard failure cap: the catch below refreshes
+                // lastFailure on every throw, so a "3 failures within
+                // 300s" gate re-arms itself forever and private
+                // messages never reconnect until the app restarts.
+                // The capped backoff below is the rate limit.
                 try await connection.connect()
                 guard connection.userId == owner else {
                     connection.close()
@@ -1102,7 +1107,19 @@ final class PrivateMessageStore: ObservableObject {
     private func deliver(_ item: PrivateOutboxItem) async {
         do {
             if !connection.isConnected {
-                try await connection.connect()
+                // connect() returns immediately while another connect
+                // is in flight (socket set, cipher not yet), and the
+                // request below then fails with an encryption error.
+                // Wait for the in-flight connect to finish instead.
+                let deadline = Date().addingTimeInterval(12)
+                while !connection.isConnected, Date() < deadline {
+                    try await connection.connect()
+                    if connection.isConnected { break }
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+                guard connection.isConnected else {
+                    throw PrivateMessageError.connection("私信连接超时")
+                }
                 privateGroupId = connection.groups.first { $0.groupType == 6 }?.groupId ?? privateGroupId
                 countsGroupId = connection.groups.first { $0.groupType == 8 }?.groupId ?? countsGroupId
             }
