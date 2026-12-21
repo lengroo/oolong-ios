@@ -81,170 +81,7 @@ struct ForumThreadListView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
-                List {
-                    if let forum {
-                        Section {
-                            ForumHeaderView(
-                                forum: forum,
-                                isFollowing: following,
-                                isSignedToday: signedToday,
-                                signedDays: signedDays,
-                                busy: followBusy,
-                                signBusy: signBusy,
-                                onToggleFollow: { Task { await toggleFollow() } },
-                                onSign: { Task { await signToday() } },
-                                onOpenRules: { Task { await loadRule() } }
-                            )
-                            .listRowInsets(EdgeInsets(top: 8, leading: OolongTheme.padding, bottom: 8, trailing: OolongTheme.padding))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .transition(OolongMotion.swap)
-                        }
-                    }
-
-                    // The header is still loading on the first open: a
-                    // skeleton in its shape, so the page does not jump when
-                    // the forum detail arrives.
-                    if forum == nil && isLoading {
-                        Section {
-                            ForumHeaderSkeleton()
-                                .listRowInsets(EdgeInsets(top: 8, leading: OolongTheme.padding, bottom: 8, trailing: OolongTheme.padding))
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                        }
-                    }
-
-                    // Pinned threads get their own foldable section above the list,
-                    // and stay out of the main list below.
-                    if !pinnedThreads.isEmpty {
-                        Section {
-                            // 置顶折叠 opens the section as one row ("置顶（N）") instead of
-                            // showing the first two threads.
-                            if settings.forumTopsFolded, !pinnedExpanded {
-                                Button {
-                                    withAnimation(OolongMotion.settle) { pinnedExpanded = true }
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        TagBadge(text: "置顶")
-                                        Text("置顶（\(pinnedThreads.count)）")
-                                            .font(.subheadline.weight(.semibold))
-                                        Spacer()
-                                        Image(systemName: "chevron.down")
-                                            .font(.caption2)
-                                            .foregroundStyle(OolongTheme.secondaryText)
-                                    }
-                                    .padding(.vertical, 4)
-                                }
-                                .buttonStyle(PressButtonStyle(scale: 0.95))
-                            } else {
-                                ForEach(pinnedThreads.prefix(pinnedExpanded ? pinnedThreads.count : min(2, pinnedThreads.count))) { thread in
-                                NavigationLink {
-                                    ThreadDetailView(thread: thread, forumName: forumName)
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        TagBadge(text: "置顶")
-                                        Text(thread.title.isEmpty ? "（无标题）" : thread.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .lineLimit(1)
-                                    }
-                                    .padding(.vertical, 4)
-                                }
-                            }
-                            if pinnedThreads.count > 2 {
-                                Button {
-                                    withAnimation(OolongMotion.settle) { pinnedExpanded.toggle() }
-                                } label: {
-                                    Text(pinnedExpanded ? "收起置顶" : "展开其余 \(pinnedThreads.count - 2) 条置顶")
-                                        .font(.footnote.weight(.medium))
-                                        .foregroundStyle(OolongTheme.accentText)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 6)
-                                }
-                                .buttonStyle(PressButtonStyle(scale: 0.95))
-                            }
-                            }
-                        } header: {
-                            Text("置顶")
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(OolongTheme.inset, in: Capsule())
-                        }
-                    }
-
-                    if let errorMessage {
-                        Section {
-                            ErrorBanner(message: errorMessage) {
-                                Task { await reload() }
-                            }
-                            .listRowInsets(EdgeInsets())
-                            .listRowBackground(Color.clear)
-                            .transition(.opacity)
-                        }
-                    }
-
-                    if let toast {
-                        Section {
-                            Text(toast)
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(OolongTheme.emphasis)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .background(OolongTheme.emphasisSoft, in: RoundedRectangle(cornerRadius: OolongTheme.smallRadius, style: .continuous))
-                        }
-                        .listRowInsets(EdgeInsets(top: 4, leading: OolongTheme.padding, bottom: 4, trailing: OolongTheme.padding))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                    }
-
-                    Section {
-                        if threads.isEmpty && isLoading {
-                            ForEach(0..<5, id: \.self) { _ in
-                                FeedThreadSkeleton(verticalPadding: OolongTheme.rowPadding)
-                            }
-                        } else if threads.isEmpty && errorMessage == nil {
-                            EmptyHint(
-                                title: "这个吧还没有帖子",
-                                systemImage: "text.bubble",
-                                detail: "下拉可以刷新再看一次"
-                            )
-                            .listRowSeparator(.hidden)
-                            .transition(.opacity)
-                        }
-                        ForEach(visibleThreads) { thread in
-                            threadRow(thread)
-                        }
-                        if !threads.isEmpty {
-                            if isLoading {
-                                LoadMoreFooter(isLoading: true)
-                                    .listRowInsets(EdgeInsets())
-                                    .listRowSeparator(.hidden)
-                                    .listRowBackground(Color.clear)
-                            } else if let errorMessage {
-                                LoadMoreFooter(errorMessage: errorMessage, retry: { Task { await loadMore() } })
-                                    .listRowInsets(EdgeInsets())
-                                    .listRowSeparator(.hidden)
-                                    .listRowBackground(Color.clear)
-                            } else if !hasMore {
-                                LoadMoreFooter()
-                                    .listRowInsets(EdgeInsets())
-                                    .listRowSeparator(.hidden)
-                                    .listRowBackground(Color.clear)
-                            }
-                        }
-                    } header: {
-                        // The tabs pin under the nav bar while the threads scroll:
-                        // a section header sticks, the rows scroll under it.
-                        tabRow
-                            .padding(.vertical, 4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(OolongTheme.background)
-                    }
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .background(OolongTheme.background)
-                .id("forumTop")
+                threadList
 
                 // The floating button follows the 悬浮按钮 setting: hidden by default
                 // (upstream), back to the top, or a refresh.
@@ -405,6 +242,176 @@ struct ForumThreadListView: View {
 
         .modifier(PushDepthReporter())
     }
+    /// The thread list, split out of `body` so the type checker can
+    /// handle each piece in reasonable time.
+    @ViewBuilder
+    private var threadList: some View {
+        List {
+            if let forum {
+                Section {
+                    ForumHeaderView(
+                        forum: forum,
+                        isFollowing: following,
+                        isSignedToday: signedToday,
+                        signedDays: signedDays,
+                        busy: followBusy,
+                        signBusy: signBusy,
+                        onToggleFollow: { Task { await toggleFollow() } },
+                        onSign: { Task { await signToday() } },
+                        onOpenRules: { Task { await loadRule() } }
+                    )
+                    .listRowInsets(EdgeInsets(top: 8, leading: OolongTheme.padding, bottom: 8, trailing: OolongTheme.padding))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .transition(OolongMotion.swap)
+                }
+            }
+
+            // The header is still loading on the first open: a
+            // skeleton in its shape, so the page does not jump when
+            // the forum detail arrives.
+            if forum == nil && isLoading {
+                Section {
+                    ForumHeaderSkeleton()
+                        .listRowInsets(EdgeInsets(top: 8, leading: OolongTheme.padding, bottom: 8, trailing: OolongTheme.padding))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+            }
+
+            // Pinned threads get their own foldable section above the list,
+            // and stay out of the main list below.
+            if !pinnedThreads.isEmpty {
+                Section {
+                    // 置顶折叠 opens the section as one row ("置顶（N）") instead of
+                    // showing the first two threads.
+                    if settings.forumTopsFolded, !pinnedExpanded {
+                        Button {
+                            withAnimation(OolongMotion.settle) { pinnedExpanded = true }
+                        } label: {
+                            HStack(spacing: 8) {
+                                TagBadge(text: "置顶")
+                                Text("置顶（\(pinnedThreads.count)）")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2)
+                                    .foregroundStyle(OolongTheme.secondaryText)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .buttonStyle(PressButtonStyle(scale: 0.95))
+                    } else {
+                        ForEach(pinnedThreads.prefix(pinnedExpanded ? pinnedThreads.count : min(2, pinnedThreads.count))) { thread in
+                        NavigationLink {
+                            ThreadDetailView(thread: thread, forumName: forumName)
+                        } label: {
+                            HStack(spacing: 8) {
+                                TagBadge(text: "置顶")
+                                Text(thread.title.isEmpty ? "（无标题）" : thread.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    if pinnedThreads.count > 2 {
+                        Button {
+                            withAnimation(OolongMotion.settle) { pinnedExpanded.toggle() }
+                        } label: {
+                            Text(pinnedExpanded ? "收起置顶" : "展开其余 \(pinnedThreads.count - 2) 条置顶")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(OolongTheme.accentText)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(PressButtonStyle(scale: 0.95))
+                    }
+                    }
+                } header: {
+                    Text("置顶")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(OolongTheme.inset, in: Capsule())
+                }
+            }
+
+            if let errorMessage {
+                Section {
+                    ErrorBanner(message: errorMessage) {
+                        Task { await reload() }
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .transition(.opacity)
+                }
+            }
+
+            if let toast {
+                Section {
+                    Text(toast)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(OolongTheme.emphasis)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(OolongTheme.emphasisSoft, in: RoundedRectangle(cornerRadius: OolongTheme.smallRadius, style: .continuous))
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: OolongTheme.padding, bottom: 4, trailing: OolongTheme.padding))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+
+            Section {
+                if threads.isEmpty && isLoading {
+                    ForEach(0..<5, id: \.self) { _ in
+                        FeedThreadSkeleton(verticalPadding: OolongTheme.rowPadding)
+                    }
+                } else if threads.isEmpty && errorMessage == nil {
+                    EmptyHint(
+                        title: "这个吧还没有帖子",
+                        systemImage: "text.bubble",
+                        detail: "下拉可以刷新再看一次"
+                    )
+                    .listRowSeparator(.hidden)
+                    .transition(.opacity)
+                }
+                ForEach(visibleThreads) { thread in
+                    threadRow(thread)
+                }
+                if !threads.isEmpty {
+                    if isLoading {
+                        LoadMoreFooter(isLoading: true)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    } else if let errorMessage {
+                        LoadMoreFooter(errorMessage: errorMessage, retry: { Task { await loadMore() } })
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    } else if !hasMore {
+                        LoadMoreFooter()
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
+                }
+            } header: {
+                // The tabs pin under the nav bar while the threads scroll:
+                // a section header sticks, the rows scroll under it.
+                tabRow
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(OolongTheme.background)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(OolongTheme.background)
+        .id("forumTop")
+    }
+
 
     /// The pinned threads, kept out of the main list. Blocked ones are removed like the rest,
     /// and a blocked forum's threads are removed in the forum itself too, as upstream now does.
