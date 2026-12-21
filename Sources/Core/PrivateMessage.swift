@@ -121,7 +121,7 @@ struct ImCipher {
             kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
             kSecAttrKeySizeInBits as String: 2048,
         ]
-        guard let key = SecKeyCreateWithData(raw as CFData, attributes as CFDictionary, nil),
+        guard let key = SecKeyCreateWithData(Data(raw) as CFData, attributes as CFDictionary, nil),
               let encrypted = SecKeyCreateEncryptedData(
                 key, .rsaEncryptionPKCS1, Data(secret) as CFData, nil
               ) else { return nil }

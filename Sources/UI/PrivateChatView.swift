@@ -266,7 +266,7 @@ struct PrivateChatView: View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 6)
         return ScrollView {
             LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(PrivateEmoticons.ordered, id: \.id) { emoticon in
+                ForEach(Array(PrivateEmoticons.ordered.enumerated()), id: \.offset) { _, emoticon in
                     Button {
                         input += "#(\(emoticon.name))"
                     } label: {

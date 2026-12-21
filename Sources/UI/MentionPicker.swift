@@ -99,7 +99,7 @@ struct MentionCandidates: View {
             if query != nil, !candidates.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(candidates, id: \.user.id) { entry in
+                        ForEach(Array(candidates.enumerated()), id: \.offset) { _, entry in
                             Button {
                                 onPick(entry.user)
                             } label: {
