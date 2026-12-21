@@ -2,6 +2,7 @@ import Foundation
 import CommonCrypto
 import Security
 import Compression
+import Network
 
 /// Private messages over the IM websocket: one connection, 9-byte frame
 /// headers, protobuf payloads, AES-256-ECB frame encryption keyed by a
@@ -166,6 +167,294 @@ enum ImGunzip {
     }
 }
 
+// MARK: - WebSocket transport
+
+/// Hand-rolled WebSocket over plain TCP. The Tieba IM server echoes
+/// `Sec-WebSocket-Extensions: im_version=2.3` in its 101 response; that
+/// unknown-extension echo is invalid and URLSessionWebSocketTask rejects
+/// the handshake (NSURLErrorBadServerResponse) with no way to ignore it.
+/// Upstream Android strips the header in an OkHttp interceptor; here we
+/// speak just enough RFC 6455 ourselves and ignore the echo.
+final class ImSocket: @unchecked Sendable {
+    var onMessage: (([UInt8]) -> Void)?
+    var onClose: ((Error?) -> Void)?
+
+    private let queue = DispatchQueue(label: "oolong.im.socket")
+    private var connection: NWConnection?
+    private var buffer: [UInt8] = []
+    private var fragment: [UInt8] = []
+    private var fragmenting = false
+    private var handshakeDone = false
+    private var closed = false
+    private var connectContinuation: CheckedContinuation<Void, Error>?
+    private var connectTimeout: DispatchWorkItem?
+
+    func connect() async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                self.connectContinuation = continuation
+                let timeout = DispatchWorkItem { [weak self] in
+                    self?.failConnect(PrivateMessageError.connection("私信连接超时"))
+                }
+                self.connectTimeout = timeout
+                self.queue.asyncAfter(deadline: .now() + 10, execute: timeout)
+
+                let connection = NWConnection(
+                    host: NWEndpoint.Host("im.tieba.baidu.com"),
+                    port: NWEndpoint.Port(rawValue: 8000)!,
+                    using: .tcp
+                )
+                self.connection = connection
+                connection.stateUpdateHandler = { [weak self] state in
+                    guard let self else { return }
+                    switch state {
+                    case .ready:
+                        self.sendUpgradeRequest()
+                    case .failed(let error):
+                        self.transportFailed(error)
+                    case .cancelled:
+                        self.transportFailed(nil)
+                    default:
+                        break
+                    }
+                }
+                connection.start(queue: self.queue)
+            }
+        }
+    }
+
+    func send(_ payload: [UInt8]) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                guard let connection = self.connection, !self.closed else {
+                    continuation.resume(throwing: PrivateMessageError.connection("私信未连接"))
+                    return
+                }
+                connection.send(content: Data(Self.frame(opcode: 0x2, payload: payload)),
+                                completion: .contentProcessed { error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else {
+                        continuation.resume()
+                    }
+                })
+            }
+        }
+    }
+
+    func close() {
+        queue.async {
+            self.closed = true
+            self.connectTimeout?.cancel()
+            self.connection?.cancel()
+            self.connection = nil
+        }
+    }
+
+    // MARK: Handshake
+
+    private func sendUpgradeRequest() {
+        var keyBytes = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, keyBytes.count, &keyBytes)
+        let key = Data(keyBytes).base64EncodedString()
+        let request = "GET / HTTP/1.1\r\n"
+            + "Host: im.tieba.baidu.com:8000\r\n"
+            + "Upgrade: websocket\r\n"
+            + "Connection: Upgrade\r\n"
+            + "Sec-WebSocket-Key: \(key)\r\n"
+            + "Sec-WebSocket-Version: 13\r\n"
+            + "Sec-WebSocket-Extensions: im_version=2.3\r\n"
+            + "\r\n"
+        connection?.send(content: Data(request.utf8), completion: .contentProcessed { [weak self] error in
+            guard let self else { return }
+            if let error {
+                self.transportFailed(error)
+            } else {
+                self.receiveMore()
+            }
+        })
+    }
+
+    private func receiveMore() {
+        connection?.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            if let data, !data.isEmpty {
+                self.buffer.append(contentsOf: [UInt8](data))
+                self.drainBuffer()
+            }
+            if let error {
+                self.transportFailed(error)
+                return
+            }
+            if isComplete {
+                self.transportFailed(nil)
+                return
+            }
+            if !self.closed {
+                self.receiveMore()
+            }
+        }
+    }
+
+    private func drainBuffer() {
+        if !handshakeDone {
+            guard let headerEnd = Self.headerEnd(in: buffer) else { return }
+            let header = String(decoding: buffer[..<headerEnd], as: UTF8.self)
+            buffer.removeFirst(headerEnd + 4)
+            let statusLine = header.split(separator: "\r\n").first.map(String.init) ?? ""
+            guard statusLine.contains(" 101") else {
+                failConnect(PrivateMessageError.connection("私信服务器拒绝了连接"))
+                connection?.cancel()
+                return
+            }
+            // The echoed Sec-WebSocket-Extensions header is ignored on
+            // purpose; that echo is why URLSession cannot be used here.
+            handshakeDone = true
+            connectTimeout?.cancel()
+            connectContinuation?.resume()
+            connectContinuation = nil
+        }
+        while let frame = nextFrame() {
+            handle(frame)
+            if closed { return }
+        }
+    }
+
+    private static func headerEnd(in bytes: [UInt8]) -> Int? {
+        guard bytes.count >= 4 else { return nil }
+        for i in 0...(bytes.count - 4) where bytes[i] == 0x0D && bytes[i + 1] == 0x0A && bytes[i + 2] == 0x0D && bytes[i + 3] == 0x0A {
+            return i
+        }
+        return nil
+    }
+
+    // MARK: Frames
+
+    private struct Frame {
+        var fin: Bool
+        var opcode: UInt8
+        var payload: [UInt8]
+    }
+
+    private func nextFrame() -> Frame? {
+        guard buffer.count >= 2 else { return nil }
+        let fin = buffer[0] & 0x80 != 0
+        let opcode = buffer[0] & 0x0F
+        let masked = buffer[1] & 0x80 != 0
+        var length = Int(buffer[1] & 0x7F)
+        var offset = 2
+        if length == 126 {
+            guard buffer.count >= offset + 2 else { return nil }
+            length = Int(buffer[offset]) << 8 | Int(buffer[offset + 1])
+            offset += 2
+        } else if length == 127 {
+            guard buffer.count >= offset + 8 else { return nil }
+            var value: UInt64 = 0
+            for i in 0..<8 { value = value << 8 | UInt64(buffer[offset + i]) }
+            guard value <= 64 * 1024 * 1024 else {
+                transportFailed(PrivateMessageError.connection("私信帧过大"))
+                return nil
+            }
+            length = Int(value)
+            offset += 8
+        }
+        var mask: [UInt8] = []
+        if masked {
+            guard buffer.count >= offset + 4 else { return nil }
+            mask = Array(buffer[offset..<(offset + 4)])
+            offset += 4
+        }
+        guard buffer.count >= offset + length else { return nil }
+        var payload = Array(buffer[offset..<(offset + length)])
+        if masked {
+            for i in payload.indices { payload[i] ^= mask[i % 4] }
+        }
+        buffer.removeFirst(offset + length)
+        return Frame(fin: fin, opcode: opcode, payload: payload)
+    }
+
+    private func handle(_ frame: Frame) {
+        switch frame.opcode {
+        case 0x0: // continuation
+            fragment.append(contentsOf: frame.payload)
+            if frame.fin {
+                let message = fragment
+                fragment = []
+                fragmenting = false
+                deliver(message)
+            }
+        case 0x1, 0x2: // text / binary
+            if frame.fin {
+                deliver(frame.payload)
+            } else {
+                fragment = frame.payload
+                fragmenting = true
+            }
+        case 0x8: // close
+            transportFailed(nil)
+        case 0x9: // ping -> pong
+            connection?.send(content: Data(Self.frame(opcode: 0xA, payload: frame.payload)),
+                             completion: .contentProcessed { _ in })
+        default:
+            break // pong and anything else: ignore
+        }
+        _ = fragmenting
+    }
+
+    private func deliver(_ message: [UInt8]) {
+        let handler = onMessage
+        Task { @MainActor in handler?(message) }
+    }
+
+    private static func frame(opcode: UInt8, payload: [UInt8]) -> [UInt8] {
+        var mask = [UInt8](repeating: 0, count: 4)
+        _ = SecRandomCopyBytes(kSecRandomDefault, mask.count, &mask)
+        var out: [UInt8] = [0x80 | opcode]
+        if payload.count < 126 {
+            out.append(0x80 | UInt8(payload.count))
+        } else if payload.count <= 0xFFFF {
+            out.append(0x80 | 126)
+            out.append(UInt8(payload.count >> 8))
+            out.append(UInt8(payload.count & 0xFF))
+        } else {
+            out.append(0x80 | 127)
+            let length = UInt64(payload.count)
+            for shift in stride(from: 56, through: 0, by: -8) {
+                out.append(UInt8((length >> UInt64(shift)) & 0xFF))
+            }
+        }
+        out.append(contentsOf: mask)
+        for (index, byte) in payload.enumerated() {
+            out.append(byte ^ mask[index % 4])
+        }
+        return out
+    }
+
+    // MARK: Failure
+
+    private func failConnect(_ error: Error) {
+        connectTimeout?.cancel()
+        if let continuation = connectContinuation {
+            connectContinuation = nil
+            continuation.resume(throwing: error)
+        }
+    }
+
+    private func transportFailed(_ error: Error?) {
+        guard !closed else { return }
+        closed = true
+        connectTimeout?.cancel()
+        connection?.cancel()
+        connection = nil
+        if connectContinuation != nil {
+            failConnect(error ?? PrivateMessageError.connection("私信连接已关闭"))
+            return
+        }
+        let handler = onClose
+        Task { @MainActor in handler?(error) }
+    }
+}
+
 // MARK: - Connection
 
 /// One IM websocket session: handshake, then encrypted request/response
@@ -181,11 +470,10 @@ final class ImConnection {
     private(set) var userId: Int64 = 0
     private(set) var groups: [Group] = []
 
-    private var task: URLSessionWebSocketTask?
+    private var socket: ImSocket?
     private var cipher: ImCipher?
     private var pending: [Int32: CheckedContinuation<[UInt8], Error>] = [:]
     private var nextRequestId: Int32 = Int32(Date().timeIntervalSince1970)
-    private var receiveTask: Task<Void, Never>?
     var onPush: ((Int64) -> Void)?
     var onDisconnect: ((Error?) -> Void)?
 
@@ -194,7 +482,7 @@ final class ImConnection {
     }
 
     func connect() async throws {
-        guard task == nil else { return }
+        guard socket == nil else { return }
         guard let session = SessionStore.shared.session else {
             throw PrivateMessageError.notLoggedIn
         }
@@ -202,13 +490,20 @@ final class ImConnection {
         guard let encryptedSecret = cipher.encryptedSecret() else {
             throw PrivateMessageError.connection("私信密钥生成失败")
         }
-        var request = URLRequest(url: URL(string: "ws://im.tieba.baidu.com:8000")!)
-        request.setValue("im_version=2.3", forHTTPHeaderField: "Sec-WebSocket-Extensions")
-        request.timeoutInterval = 10
-        let socket = URLSession.shared.webSocketTask(with: request)
-        task = socket
-        socket.resume()
-        receiveTask = Task { [weak self] in await self?.receiveLoop() }
+        let socket = ImSocket()
+        socket.onMessage = { [weak self] message in
+            self?.handleFrame(message)
+        }
+        socket.onClose = { [weak self] error in
+            self?.handleDisconnect(error, from: socket)
+        }
+        self.socket = socket
+        do {
+            try await socket.connect()
+        } catch {
+            if self.socket === socket { self.socket = nil }
+            throw error
+        }
 
         var data = ProtoWriter()
         data.string(1, session.bduss)
@@ -238,10 +533,8 @@ final class ImConnection {
     }
 
     func close() {
-        receiveTask?.cancel()
-        receiveTask = nil
-        task?.cancel(with: .normalClosure, reason: nil)
-        task = nil
+        socket?.close()
+        socket = nil
         cipher = nil
         let waiting = pending
         pending = [:]
@@ -250,14 +543,14 @@ final class ImConnection {
         }
     }
 
-    var isConnected: Bool { task != nil && cipher != nil }
+    var isConnected: Bool { socket != nil && cipher != nil }
 
     func request(cmd: Int32, payload: [UInt8]) async throws -> [UInt8] {
         try await sendFrame(cmd: cmd, payload: payload, encrypted: true)
     }
 
     private func sendFrame(cmd: Int32, payload: [UInt8], encrypted: Bool) async throws -> [UInt8] {
-        guard let task else { throw PrivateMessageError.connection("私信未连接") }
+        guard let socket else { throw PrivateMessageError.connection("私信未连接") }
         nextRequestId += 1
         let requestId = nextRequestId
         var body = payload
@@ -275,9 +568,10 @@ final class ImConnection {
         frame.append(contentsOf: body)
         return try await withCheckedThrowingContinuation { continuation in
             pending[requestId] = continuation
-            task.send(.data(Data(frame))) { [weak self] error in
-                guard let error else { return }
-                Task { @MainActor in
+            Task { @MainActor [weak self] in
+                do {
+                    try await socket.send(frame)
+                } catch {
                     if let waiting = self?.pending.removeValue(forKey: requestId) {
                         waiting.resume(throwing: error)
                     }
@@ -292,34 +586,16 @@ final class ImConnection {
         }
     }
 
-    private func receiveLoop() async {
-        guard let task else { return }
-        var failure: Error?
-        while !Task.isCancelled {
-            do {
-                let message = try await task.receive()
-                switch message {
-                case .data(let data):
-                    handleFrame([UInt8](data))
-                case .string(let text):
-                    handleFrame([UInt8](text.utf8))
-                @unknown default:
-                    break
-                }
-            } catch {
-                failure = error
-                break
-            }
-        }
-        let wasConnected = self.task != nil
-        self.task = nil
+    private func handleDisconnect(_ failure: Error?, from source: ImSocket) {
+        guard socket === source else { return }
+        socket = nil
         cipher = nil
         let waiting = pending
         pending = [:]
         for continuation in waiting.values {
             continuation.resume(throwing: failure ?? PrivateMessageError.connection("私信连接已关闭"))
         }
-        if wasConnected { onDisconnect?(failure) }
+        onDisconnect?(failure)
     }
 
     private func handleFrame(_ frame: [UInt8]) {
