@@ -79,11 +79,11 @@ struct ImCipher {
         secret = bytes
         let salt: [UInt8] = [0xa4, 0x0b, 0xc8, 0x34, 0xd6, 0x95, 0xf3, 0x13]
         var derived = [UInt8](repeating: 0, count: 32)
-        _ = secret.withUnsafeBytes { password in
+        _ = bytes.withUnsafeBytes { password in
             salt.withUnsafeBufferPointer { saltBuffer in
                 CCKeyDerivationPBKDF(
                     CCPBKDFAlgorithm(kCCPBKDF2),
-                    password.baseAddress?.assumingMemoryBound(to: Int8.self), secret.count,
+                    password.baseAddress?.assumingMemoryBound(to: Int8.self), bytes.count,
                     saltBuffer.baseAddress, salt.count,
                     CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA1),
                     5, &derived, derived.count
