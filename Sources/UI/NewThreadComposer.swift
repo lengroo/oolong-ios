@@ -11,7 +11,7 @@ struct NewThreadComposer: View {
     /// The forum's postable tabs, when the list that opened this knew them.
     var tabs: [ForumTab] = []
     /// A draft being continued from the drafts list, restored once.
-    var draft: Draft?
+    var draft: Draft? = nil
 
     @EnvironmentObject private var account: AccountModel
     @Environment(\.dismiss) private var dismiss
