@@ -199,9 +199,9 @@ struct ForumThreadListView: View {
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .composer:
-                NewThreadComposer(forumId: forum?.id ?? 0, forumName: forumName, tabs: tabs) { _ in
+                NewThreadComposer(forumId: forum?.id ?? 0, forumName: forumName, onPosted: { _ in
                     Task { await reload() }
-                }
+                }, tabs: tabs)
                 .environmentObject(account)
             case .rule:
                 NavigationStack {
