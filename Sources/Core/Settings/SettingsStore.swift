@@ -19,7 +19,7 @@ final class SettingsStore: ObservableObject {
             }
             defaults.set(true, forKey: Keys.imageLoadTypeMigrated)
         }
-        // The accent choices are upstream's six now: the old 乌龙绿/晚霞橙/墨色
+        // The accent choices are upstream's six now: the old green/orange/ink
         // map to their nearest upstream colour, and 贴吧蓝 takes upstream's
         // name 海蓝 (the hue itself, #4477E0, does not change).
         if defaults.object(forKey: Keys.accentNameMigrated) == nil {
@@ -499,7 +499,7 @@ final class SettingsStore: ObservableObject {
 }
 
 /// The accent colours the settings offer, upstream's six plus a custom one,
-/// named as the Android themes are. The old four (乌龙绿/贴吧蓝/晚霞橙/墨色)
+/// named as the Android themes are. The old four accent names
 /// are migrated to their nearest upstream colour in init.
 enum AccentChoice: String, CaseIterable, Identifiable {
     case blue = "海蓝"

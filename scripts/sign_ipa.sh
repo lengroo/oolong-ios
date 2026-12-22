@@ -8,7 +8,7 @@ P12=${2:?缺 p12 证书}
 PASS=${3:-}
 PROV=${4:?缺 mobileprovision}
 NEWID=${5:-oolong.client}
-NEWNAME=${6:-乌龙}
+NEWNAME=${6:-Oolong}
 
 ZSIGN=${ZSIGN:-zsign}
 command -v "$ZSIGN" >/dev/null 2>&1 || { echo "[!] 先装 zsign"; exit 1; }

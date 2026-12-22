@@ -53,7 +53,7 @@ git push -u origin main
 - **其他版本**： 本机重签（proot / Termux 都能跑，需 zsign）：
 
   ```bash
-  ./scripts/sign_ipa.sh Oolong-unsigned.ipa cert.p12 证书密码 app.mobileprovision oolong.client 乌龙
+  ./scripts/sign_ipa.sh Oolong-unsigned.ipa cert.p12 证书密码 app.mobileprovision oolong.client Oolong
   ```
 
   bundle id 换成证书里允许的 id；脚本的用法写在 `scripts/sign_ipa.sh` 开头的注释里。
