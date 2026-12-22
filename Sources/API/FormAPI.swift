@@ -519,6 +519,24 @@ final class FormAPI {
         return FeedResult(json: data)
     }
 
+    // MARK: - 本吧等级 c/f/forum/getUserForumLevelInfo
+
+    /// How the user with [portrait] stands in forum [forumId]: level, title,
+    /// experience, days followed and signed, threads started there. Sent
+    /// without sig, the way upstream sends it; the portrait goes without
+    /// its "?..." suffix, which the endpoint does not take.
+    func forumMember(portrait: String, forumId: Int64) async throws -> ForumMember {
+        let bare = portrait.split(separator: "?", maxSplits: 1).first.map(String.init) ?? portrait
+        let data = try await client.postForm(.form, path: "c/f/forum/getUserForumLevelInfo", params: [
+            ("forum_id", String(forumId)),
+            ("friend_portrait", bare),
+        ], withSig: false)
+        guard let member = ForumMemberResult(json: data).member else {
+            throw TiebaClientError.unreadable("没有查到本吧等级")
+        }
+        return member
+    }
+
     // MARK: - 网页栈的签名查询
 
     /// Signed query of a data request an in-app web page sends.

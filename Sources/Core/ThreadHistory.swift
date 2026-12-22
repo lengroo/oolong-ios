@@ -13,6 +13,14 @@ struct ThreadHistoryEntry: Codable, Identifiable, Hashable {
     let authorPortrait: String
     let createTime: Int
     let visitedAt: Date
+    /// Where reading last stopped, oldest first: the post, its floor, and
+    /// whether it was among the author's floors alone. Nil on entries saved
+    /// before the place was kept, and until a visit reads past the first
+    /// floors in order.
+    var readPostId: Int64? = nil
+    var readFloor: Int? = nil
+    var readSeeLz: Bool? = nil
+    var readInOrder: Bool? = nil
 
     var id: Int64 { threadId }
 
@@ -38,14 +46,27 @@ enum ThreadHistory {
         return entries
     }
 
+    /// How many floors in a thread is only just begun, and has no place
+    /// worth going back to.
+    static let firstFloors = 10
+
     /// Remembers a visit, moving the thread to the top when it was already there.
-    static func record(thread: ThreadSummary, forumName: String) {
+    /// A visit that read in order past the first floors moves the place
+    /// reading stopped at; any other visit — a glance at the top, another
+    /// order — leaves the place an earlier visit kept.
+    static func record(
+        thread: ThreadSummary, forumName: String,
+        readPostId: Int64? = nil, readFloor: Int? = nil,
+        readSeeLz: Bool? = nil, readInOrder: Bool? = nil
+    ) {
         guard thread.id != 0, !thread.title.isEmpty else { return }
         guard SettingsStore.shared.recordThreadHistory else { return }
         // Incognito mode (the mask switch) records nothing while it is on.
         guard !SettingsStore.shared.incognito else { return }
+        let kept = load().first { $0.threadId == thread.id }
         var entries = load().filter { $0.threadId != thread.id }
         let author = thread.author
+        let movesPlace = readInOrder == true && (readFloor ?? 0) > firstFloors && readPostId != nil
         entries.insert(ThreadHistoryEntry(
             threadId: thread.id,
             title: thread.title,
@@ -55,9 +76,25 @@ enum ThreadHistory {
             authorName: author?.displayName ?? "",
             authorPortrait: author?.portrait ?? "",
             createTime: thread.createTime,
-            visitedAt: Date()
+            visitedAt: Date(),
+            readPostId: movesPlace ? readPostId : kept?.readPostId,
+            readFloor: movesPlace ? readFloor : kept?.readFloor,
+            readSeeLz: movesPlace ? (readSeeLz ?? false) : kept?.readSeeLz,
+            readInOrder: movesPlace ? true : kept?.readInOrder
         ), at: 0)
         save(Array(entries.prefix(limit)))
+    }
+
+    /// Where reading this thread in order last stopped, when it got past the
+    /// first floors and history is being kept now; nil while incognito or
+    /// with history turned off, as no place is kept then.
+    static func place(threadId: Int64) -> (postId: Int64, floor: Int, seeLz: Bool)? {
+        guard SettingsStore.shared.recordThreadHistory, !SettingsStore.shared.incognito,
+              let entry = load().first(where: { $0.threadId == threadId }),
+              entry.readInOrder == true,
+              let postId = entry.readPostId, postId != 0,
+              let floor = entry.readFloor, floor > firstFloors else { return nil }
+        return (postId, floor, entry.readSeeLz ?? false)
     }
 
     static func remove(_ entry: ThreadHistoryEntry) {

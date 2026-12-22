@@ -97,6 +97,21 @@ struct ContentImageView: View {
                     }
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                if let onOpen {
+                    Button { onOpen(index) } label: {
+                        Label("打开", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                }
+                if let full = content.fullImageURL {
+                    ShareLink(item: full) {
+                        Label("分享", systemImage: "square.and.arrow.up")
+                    }
+                }
+            } preview: {
+                PhotoImage(url: url, contentMode: .fit)
+                    .frame(maxWidth: 320, maxHeight: 520)
+            }
         }
     }
 }

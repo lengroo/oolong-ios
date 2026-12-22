@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import AVFoundation
 
 /// Private-message emoticons ride in the text as #(name); the classic
 /// name-to-picture mapping is upstream's.
@@ -121,8 +123,7 @@ struct PrivateChatList: View {
             return "草稿 " + draft.replacingOccurrences(of: "\n", with: " ")
         }
         guard let last = row.last else { return "" }
-        if last.type == 2 { return "[图片]" }
-        return last.text.replacingOccurrences(of: "\n", with: " ")
+        return last.previewText
     }
 
     private func chatRow(_ row: PrivateMessageStore.ChatRow) -> some View {
@@ -173,6 +174,9 @@ struct PrivateChatView: View {
     @State private var input = ""
     @State private var showEmoticons = false
     @State private var restored = false
+    @State private var pickedItem: PhotosPickerItem?
+    @State private var pickedImage: UIImage?
+    @State private var viewerRequest: ViewerRequest?
 
     private var chat: PrivateChat? { store.chat(peerId: peerId) }
     private var messages: [PrivateMessageItem] { store.messages(peerId: peerId) }
@@ -233,7 +237,40 @@ struct PrivateChatView: View {
                 emoticonGrid
             }
 
+            if let pickedImage {
+                HStack(spacing: 8) {
+                    Image(uiImage: pickedImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    Button {
+                        self.pickedImage = nil
+                        pickedItem = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(OolongTheme.secondaryText)
+                    }
+                    .accessibilityLabel("移除图片")
+                    Spacer()
+                }
+                .padding(.horizontal)
+                .padding(.top, 8)
+            }
+
             inputBar
+        }
+        .fullScreenCover(item: $viewerRequest) { request in
+            PhotoViewer(images: request.images, startIndex: request.startIndex)
+        }
+        .onChange(of: pickedItem) { item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data) {
+                    pickedImage = image
+                }
+            }
         }
         .navigationTitle(chat?.displayName ?? "私信")
         .navigationBarTitleDisplayMode(.inline)
@@ -289,6 +326,11 @@ struct PrivateChatView: View {
                     .font(.system(size: 22))
             }
             .accessibilityLabel("表情")
+            PhotosPicker(selection: $pickedItem, matching: .images) {
+                Image(systemName: "photo")
+                    .font(.system(size: 22))
+            }
+            .accessibilityLabel("选择图片")
             TextField("发私信…", text: $input, axis: .vertical)
                 .lineLimit(1...4)
                 .padding(.horizontal, 10)
@@ -296,14 +338,28 @@ struct PrivateChatView: View {
                 .background(OolongTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             Button("发送") {
                 let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { return }
+                let image = pickedImage
+                let picture = image?.jpegData(compressionQuality: 0.86)
+                guard !text.isEmpty || picture != nil else { return }
                 input = ""
+                pickedImage = nil
+                pickedItem = nil
                 DraftStore.shared.savePrivateDraft(peerId: peerId, text: "")
-                Task { await store.send(peerId: peerId, text: text) }
+                Task {
+                    await store.send(
+                        peerId: peerId, text: text,
+                        picture: picture,
+                        pictureWidth: image.map { Int($0.size.width * $0.scale) } ?? 0,
+                        pictureHeight: image.map { Int($0.size.height * $0.scale) } ?? 0
+                    )
+                }
             }
             .buttonStyle(.borderedProminent)
             .tint(OolongTheme.accentDeep)
-            .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(
+                input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && pickedImage == nil
+            )
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
@@ -323,16 +379,40 @@ struct PrivateChatView: View {
                     AvatarView(url: chat?.portraitURL, name: chat?.displayName ?? "", size: 34)
                 }
                 VStack(alignment: message.fromMe ? .trailing : .leading, spacing: 3) {
-                    if message.type == 2, let picture = message.picture,
+                    if message.isUnsupported {
+                        Text("暂不支持的消息")
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(
+                                OolongTheme.card,
+                                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            )
+                            .foregroundStyle(OolongTheme.secondaryText)
+                    } else if message.type == 3, let voice = message.voice {
+                        PrivateVoiceBubble(voice: voice, fromMe: message.fromMe)
+                    } else if message.type == 2, let picture = message.picture,
                        let url = URL(string: picture) {
-                        AsyncImage(url: url) { image in
-                            image.resizable().scaledToFit()
-                        } placeholder: {
-                            ProgressView()
-                                .frame(width: 160, height: 120)
+                        Button {
+                            viewerRequest = ViewerRequest(
+                                images: [RichContent(
+                                    type: 3, text: "", link: "",
+                                    src: picture, bigSrc: picture,
+                                    width: message.pictureWidth,
+                                    height: message.pictureHeight
+                                )],
+                                startIndex: 0
+                            )
+                        } label: {
+                            AsyncImage(url: url) { image in
+                                image.resizable().scaledToFit()
+                            } placeholder: {
+                                ProgressView()
+                                    .frame(width: 160, height: 120)
+                            }
+                            .frame(maxWidth: 220, maxHeight: 300)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        .frame(maxWidth: 220, maxHeight: 300)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .buttonStyle(.plain)
                     } else {
                         PrivateMessageText(text: message.text)
                             .padding(.horizontal, 12)
@@ -370,14 +450,7 @@ struct PrivateChatView: View {
                     } else {
                         ProgressView().controlSize(.small)
                     }
-                    PrivateMessageText(text: item.text)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(
-                            OolongTheme.accentDeep.opacity(item.failed ? 0.55 : 0.8),
-                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        )
-                        .foregroundStyle(.white)
+                    outboxContent(item)
                 }
                 if item.failed, let reason = item.reason, !reason.isEmpty {
                     Text(reason)
@@ -386,6 +459,111 @@ struct PrivateChatView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func outboxContent(_ item: PrivateOutboxItem) -> some View {
+        if item.isPicture {
+            // The waiting file shows until the server takes it; once
+            // uploaded, its address does.
+            if let url = store.waitingPictureURL(item),
+               let image = UIImage(contentsOfFile: url.path) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 220, maxHeight: 300)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .opacity(item.failed ? 0.55 : 0.8)
+            } else if let uploaded = item.uploaded,
+                      let picture = PrivateMessageParsing.parsePicture(uploaded),
+                      let url = URL(string: picture.url) {
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFit()
+                } placeholder: {
+                    ProgressView()
+                        .frame(width: 160, height: 120)
+                }
+                .frame(maxWidth: 220, maxHeight: 300)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .opacity(item.failed ? 0.55 : 0.8)
+            } else {
+                Text("[图片]")
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        OolongTheme.accentDeep.opacity(item.failed ? 0.55 : 0.8),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    )
+                    .foregroundStyle(.white)
+            }
+        } else {
+            PrivateMessageText(text: item.text)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    OolongTheme.accentDeep.opacity(item.failed ? 0.55 : 0.8),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+                .foregroundStyle(.white)
+        }
+    }
+}
+
+/// A voice message: tap to play or pause; the bubble widens with length.
+private struct PrivateVoiceBubble: View {
+    let voice: PrivateVoice
+    let fromMe: Bool
+
+    @State private var player: AVPlayer?
+    @State private var playing = false
+
+    var body: some View {
+        Button {
+            toggle()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                Spacer(minLength: 0)
+                Text(voice.seconds > 0 ? "\(voice.seconds)″" : "")
+                    .font(.footnote)
+            }
+            .frame(width: 64 + CGFloat(min(max(voice.seconds, 0), 60)) * 2)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                fromMe ? OolongTheme.accentDeep : OolongTheme.card,
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .foregroundStyle(fromMe ? Color.white : Color.primary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(playing ? "暂停语音" : "播放语音")
+        .onReceive(
+            NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)
+        ) { _ in
+            playing = false
+            player?.seek(to: .zero)
+        }
+        .onDisappear {
+            player?.pause()
+            playing = false
+        }
+    }
+
+    private func toggle() {
+        if playing {
+            player?.pause()
+            playing = false
+            return
+        }
+        if player == nil {
+            guard let url = voice.url else { return }
+            player = AVPlayer(url: url)
+        }
+        try? AVAudioSession.sharedInstance().setCategory(.playback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        player?.play()
+        playing = true
     }
 }
 

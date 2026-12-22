@@ -308,6 +308,18 @@ struct PhotoViewer: View {
     @Environment(\.dismiss) private var dismiss
     @State private var notice: String?
     @State private var saving = false
+    /// What hides the bars over the picture; nil while they show. A tap
+    /// toggles them and stays across pictures; zooming in hides them
+    /// until the picture is back at fit; reading a tall picture down
+    /// hides them until it is read back up.
+    @State private var hiddenBy: HiddenBy?
+    /// Where the tall picture's scroll last turned round, and its last
+    /// position, for the reading hide: measured from the turn, so a
+    /// small scroll back up does not bring the bars back at once.
+    @State private var readingTurn: CGFloat?
+    @State private var readingLast: CGFloat?
+
+    private enum HiddenBy { case tap, zoom, reading }
 
     init(images: [RichContent], startIndex: Int = 0, threadId: Int64 = 0, forumId: Int64 = 0, loadReplies: Bool = false, loadSubReplies: Bool = false) {
         self.threadId = threadId
@@ -424,7 +436,13 @@ struct PhotoViewer: View {
                         let hi = min(images.count - 1, index + 1)
                         HStack(spacing: 0) {
                             ForEach(lo...hi, id: \.self) { offset in
-                                PhotoPage(content: images[offset], zoomed: $zoomed, zoomScale: $zoomScale, zoomBaseOffsetX: $zoomBaseOffsetX, containerSize: proxy.size, scrollAtTop: $longAtTop, isCurrent: offset == index)
+                                PhotoPage(
+                                    content: images[offset], zoomed: $zoomed, zoomScale: $zoomScale,
+                                    zoomBaseOffsetX: $zoomBaseOffsetX, containerSize: proxy.size,
+                                    scrollAtTop: $longAtTop, isCurrent: offset == index,
+                                    onTap: { toggleChrome() },
+                                    onScrollMinY: { minY in readingScrolled(minY) }
+                                )
                                     .frame(width: proxy.size.width, height: proxy.size.height)
                             }
                         }
@@ -437,6 +455,9 @@ struct PhotoViewer: View {
                         Spacer()
                         bottomBar
                     }
+                    .opacity(chromeVisible ? 1 : 0)
+                    .allowsHitTesting(chromeVisible)
+                    .animation(chromeVisible ? OolongMotion.fadeIn : OolongMotion.fadeOut, value: chromeVisible)
                 }
             }
             .offset(dismissOffset)
@@ -455,6 +476,11 @@ struct PhotoViewer: View {
             }
             .statusBarHidden()
             .onChange(of: index) { _ in
+                // A tap's clear picture stays clear on the next picture;
+                // zoom and reading hides belong to the picture left.
+                if hiddenBy != .tap { hiddenBy = nil }
+                readingTurn = nil
+                readingLast = nil
                 zoomed = false
                 zoomScale = 1
                 zoomBaseOffsetX = 0
@@ -465,11 +491,39 @@ struct PhotoViewer: View {
                     Task { await loadMoreReplies() }
                 }
             }
+            .onChange(of: zoomed) { zoomed in
+                if zoomed, hiddenBy == nil { hiddenBy = .zoom }
+                if !zoomed, hiddenBy == .zoom { hiddenBy = nil }
+            }
             .task {
                 await loadMoreReplies()
             }
         }
         .ignoresSafeArea()
+    }
+
+    private var chromeVisible: Bool { hiddenBy == nil && !dismissActive }
+
+    /// A tap on the picture clears what lies over it, or brings it back.
+    private func toggleChrome() {
+        hiddenBy = hiddenBy == nil ? .tap : nil
+    }
+
+    /// Reading a tall picture down hides the bars after 24 pt from where
+    /// the scroll last turned; reading back up the same, or reaching the
+    /// top, brings them back. Only a reading hide is undone here — a
+    /// tap's stays until the next tap.
+    private func readingScrolled(_ minY: CGFloat) {
+        guard let last = readingLast, var turn = readingTurn else {
+            readingLast = minY
+            readingTurn = minY
+            return
+        }
+        if minY < last { turn = max(turn, last) } else if minY > last { turn = min(turn, last) }
+        readingTurn = turn
+        readingLast = minY
+        if turn - minY > 24, hiddenBy == nil { hiddenBy = .reading }
+        if (minY - turn > 24 || minY > -1), hiddenBy == .reading { hiddenBy = nil }
     }
 
     /// The swipe between pictures: a horizontal drag follows the finger and, on release,
@@ -664,22 +718,17 @@ struct PhotoViewer: View {
         saving = true
         defer { saving = false }
 
-        let image: UIImage?
-        if let cached = RemoteImageCache.shared.image(for: url) {
-            image = cached
-        } else if let data = try? await RemoteImageLoader.downloadData(from: url) {
-            image = UIImage(data: data)
-        } else {
-            image = nil
-        }
-
-        guard let picture = image else {
-            withAnimation(OolongMotion.fadeIn) { notice = "图片还没下载好" }
-            return
-        }
-
         do {
-            try await PhotoSaver.save(picture)
+            // The bytes as downloaded, not a re-encode of the decoded
+            // picture: a GIF stays a GIF, and nothing is recompressed.
+            if let data = try? await RemoteImageLoader.downloadData(from: url) {
+                try await PhotoSaver.save(data: data)
+            } else if let cached = RemoteImageCache.shared.image(for: url) {
+                try await PhotoSaver.save(cached)
+            } else {
+                withAnimation(OolongMotion.fadeIn) { notice = "图片还没下载好" }
+                return
+            }
             withAnimation(OolongMotion.fadeIn) { notice = "已保存到相册" }
         } catch {
             withAnimation(OolongMotion.fadeIn) { notice = error.localizedDescription }
@@ -702,6 +751,10 @@ struct PhotoPage: View {
     /// Whether this page is the one showing: only it reports its scroll, so a
     /// neighbour kept alive by the strip never stands in for it.
     let isCurrent: Bool
+    /// A single tap on the picture: the viewer toggles its bars.
+    var onTap: (() -> Void)? = nil
+    /// The tall picture's scroll top as it moves, showing page only.
+    var onScrollMinY: ((CGFloat) -> Void)? = nil
     /// The picture's real size once loaded, in points: the decoded width and
     /// height are often 0, so without this a long picture looks ordinary and
     /// opens whole-scaled instead of from the top.
@@ -710,19 +763,26 @@ struct PhotoPage: View {
     /// coordinates: 0 at the top, negative once scrolled down.
     @State private var scrollMinY: CGFloat = 0
 
-    /// A long picture opens filling the width from the top and scrolls down,
-    /// the way upstream's viewer does: the server's own long flag, or the
-    /// picture's real proportions (decoded size first, loaded size as fallback)
-    /// taller than the screen is wide — a picture is long when, shown across
-    /// the screen, it runs past the bottom, so it needs reading down.
+    /// A long picture opens filling the width from the top and scrolls
+    /// down, the way upstream's viewer does: at least 2.5 times as tall
+    /// as wide, and shown whole it would be under two thirds of the
+    /// width (or of a phone's 400 pt where the window is wider) — too
+    /// narrow to read. A single screenshot shows whole; a few joined
+    /// are read down. The server's own long flag no longer overrides
+    /// this: it marked pictures the formula shows whole, and upstream
+    /// dropped it for the same rule.
     private var isLong: Bool {
-        if content.isLongPic { return true }
-        let threshold = containerSize.width > 0 ? containerSize.height / containerSize.width : 2.5
+        let aspect: CGFloat
         if let size = loadedSize, size.width > 0 {
-            return size.height / size.width > threshold
+            aspect = size.height / size.width
+        } else if content.width > 0, content.height > 0 {
+            aspect = CGFloat(content.height) / CGFloat(content.width)
+        } else {
+            return false
         }
-        guard content.width > 0, content.height > 0 else { return false }
-        return Double(content.height) / Double(content.width) > threshold
+        guard aspect >= 2.5, containerSize.width > 0, containerSize.height > 0 else { return false }
+        let widthAtFit = containerSize.height / aspect
+        return widthAtFit < min(containerSize.width, 400) * 2 / 3
     }
 
     var body: some View {
@@ -747,13 +807,15 @@ struct PhotoPage: View {
                     guard isCurrent, let minY else { return }
                     scrollMinY = minY
                     scrollAtTop = minY >= -1
+                    onScrollMinY?(minY)
                 }
+                .onTapGesture { onTap?() }
                 .onAppear { if isCurrent { scrollAtTop = scrollMinY >= -1 } }
                 .onChange(of: isCurrent) { value in
                     if value { scrollAtTop = scrollMinY >= -1 }
                 }
             } else {
-                ZoomableImage(url: content.fullImageURL, zoomed: $zoomed, externalScale: $zoomScale, baseOffsetX: $zoomBaseOffsetX, containerSize: containerSize, onLoaded: { image in loadedSize = image.size })
+                ZoomableImage(url: content.fullImageURL, zoomed: $zoomed, externalScale: $zoomScale, baseOffsetX: $zoomBaseOffsetX, containerSize: containerSize, onLoaded: { image in loadedSize = image.size }, onTap: onTap)
                     .onAppear { if isCurrent { scrollAtTop = true } }
                     .onChange(of: isCurrent) { value in
                         if value { scrollAtTop = true }
@@ -783,6 +845,8 @@ struct ZoomableImage: View {
     @Binding var baseOffsetX: CGFloat
     var containerSize: CGSize = .zero
     var onLoaded: ((UIImage) -> Void)? = nil
+    /// A single tap, told apart from the double tap that zooms.
+    var onTap: (() -> Void)? = nil
 
     @State private var scale: CGFloat = 1
     @State private var baseScale: CGFloat = 1
@@ -825,16 +889,20 @@ struct ZoomableImage: View {
                         } else { baseScale = scale }
                     }
             )
-            .onTapGesture(count: 2) {
-                withAnimation(OolongMotion.snap) {
-                    if scale > 1 {
-                        reset()
-                    } else {
-                        scale = 2.5
-                        baseScale = 2.5
+            .gesture(
+                TapGesture(count: 2)
+                    .onEnded {
+                        withAnimation(OolongMotion.snap) {
+                            if scale > 1 {
+                                reset()
+                            } else {
+                                scale = 2.5
+                                baseScale = 2.5
+                            }
+                        }
                     }
-                }
-            }
+                    .exclusively(before: TapGesture(count: 1).onEnded { onTap?() })
+            )
     }
 
     private var panGesture: some Gesture {
@@ -875,14 +943,58 @@ enum PhotoSaver {
     }
 
     static func save(_ image: UIImage) async throws {
+        try await performSave {
+            PHAssetChangeRequest.creationRequestForAsset(from: image)
+        }
+    }
+
+    /// Saves the picture's bytes as downloaded — no re-encode, so a GIF
+    /// stays a GIF — stamped with [creationDate] when given, which is
+    /// what orders a batch in the gallery.
+    static func save(data: Data, creationDate: Date? = nil) async throws {
+        try await performSave {
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: .photo, data: data, options: nil)
+            if let creationDate { request.creationDate = creationDate }
+        }
+    }
+
+    /// Saves every picture at [urls] in this order: each is stamped a
+    /// second earlier than the one before, so a gallery showing the
+    /// newest first has them in reading order. One that fails to
+    /// download is skipped; returns how many were saved. Throws only
+    /// when the permission is refused or none could be saved.
+    @discardableResult
+    static func saveAllPictures(urls: [URL]) async throws -> Int {
+        guard !urls.isEmpty else { return 0 }
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            throw SaveError.denied
+        }
+        let base = Date()
+        var saved = 0
+        for (index, url) in urls.enumerated() {
+            guard let data = try? await RemoteImageLoader.downloadData(from: url) else { continue }
+            do {
+                try await save(data: data, creationDate: base.addingTimeInterval(-TimeInterval(index)))
+                saved += 1
+            } catch let error as SaveError {
+                if case .denied = error { throw error }
+            } catch {
+                continue
+            }
+        }
+        guard saved > 0 else { throw SaveError.failed("图片还没下载好") }
+        return saved
+    }
+
+    private static func performSave(_ change: @escaping () -> Void) async throws {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
             throw SaveError.denied
         }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest.creationRequestForAsset(from: image)
-            } completionHandler: { success, error in
+            PHPhotoLibrary.shared().performChanges(change) { success, error in
                 if success {
                     continuation.resume()
                 } else {

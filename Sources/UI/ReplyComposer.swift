@@ -67,7 +67,10 @@ struct ReplyComposer: View {
                 }
 
                 if let replyTo, let author = replyTo.author {
-                    Text("回复 \(author.displayName) 的 \(replyTo.floorLabel)")
+                    // Replies the server picked come without their floor.
+                    Text(replyTo.floor > 0
+                        ? "回复 \(author.displayName) 的 \(replyTo.floorLabel)"
+                        : "回复 \(author.displayName)")
                         .font(.caption)
                         .foregroundStyle(OolongTheme.secondaryText)
                         .padding(.horizontal)

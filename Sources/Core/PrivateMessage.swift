@@ -21,6 +21,40 @@ struct PrivateMessageItem: Identifiable, Codable, Equatable {
     var pictureWidth: Int = 0
     var pictureHeight: Int = 0
     var time: Int64
+
+    /// The voice a type-3 message carries; its raw JSON stays in `text`.
+    var voice: PrivateVoice? {
+        type == 3 ? PrivateMessageParsing.parseVoice(text) : nil
+    }
+
+    /// A kind this version cannot show: kept raw for a later one.
+    var isUnsupported: Bool {
+        switch type {
+        case 1, 30: return false
+        case 2: return picture == nil
+        case 3: return voice == nil
+        default: return true
+        }
+    }
+
+    /// The conversation list's one-line summary of this message.
+    var previewText: String {
+        if isUnsupported { return "暂不支持的消息" }
+        switch type {
+        case 2: return "[图片]"
+        case 3: return "[语音]"
+        default: return text.replacingOccurrences(of: "\n", with: " ")
+        }
+    }
+}
+
+/// A voice message: fetched by md5, `seconds` long (0 when unknown).
+struct PrivateVoice: Equatable {
+    var md5: String
+    var seconds: Int
+    var url: URL? {
+        URL(string: "https://tiebac.baidu.com/c/p/voice?voice_md5=\(md5)&play_from=pb_voice_play")
+    }
 }
 
 struct PrivateChat: Identifiable, Codable, Equatable {
@@ -49,8 +83,150 @@ struct PrivateOutboxItem: Identifiable, Codable, Equatable {
     var time: Int64
     var failed: Bool = false
     var reason: String?
+    // Picture fields are optional so outboxes saved before picture
+    // sending still decode instead of wiping the whole store.
+    /// Name of the waiting picture file in Application Support.
+    var pictureFile: String?
+    var pictureWidth: Int?
+    var pictureHeight: Int?
+    /// The message content once uploaded; a resend sends it as-is
+    /// instead of uploading the picture again.
+    var uploaded: String?
 
     var id: Int64 { -recordId }
+    var isPicture: Bool { pictureFile != nil || uploaded != nil }
+}
+
+/// Reading what private messages hold, and turning a pulled message into
+/// the local copy. Every kind is kept except the control kinds (22 read
+/// receipt, 7 broadcast, 10 counters): a voice or a kind this version
+/// cannot show stays raw, and what the server tells the user in an event
+/// becomes a tip (type 30).
+enum PrivateMessageParsing {
+    static let controlTypes: Set<Int> = [22, 7, 10]
+    /// Kinds whose content is never an event.
+    static let plainTypes: Set<Int> = [1, 2, 3, 30]
+
+    /// Only tips (30) do not count as unread.
+    static func countsAsUnread(type: Int) -> Bool { type != 30 }
+
+    /// The JSON object in `content`, or the first in an array there.
+    static func jsonItem(_ content: String) -> [String: Any]? {
+        guard let parsed = try? JSONSerialization.jsonObject(with: Data(content.utf8)) else {
+            return nil
+        }
+        if let array = parsed as? [Any] {
+            return array.first as? [String: Any]
+        }
+        return parsed as? [String: Any]
+    }
+
+    private static func stringField(_ entry: [String: Any], _ key: String) -> String {
+        if let value = entry[key] as? String { return value }
+        if let value = entry[key] as? NSNumber { return value.stringValue }
+        return ""
+    }
+
+    private static func int64Field(_ entry: [String: Any]?, _ key: String) -> Int64 {
+        guard let entry else { return 0 }
+        if let value = entry[key] as? NSNumber { return value.int64Value }
+        if let value = entry[key] as? String { return Int64(value) ?? 0 }
+        return 0
+    }
+
+    /// A voice message's JSON: `voice_md5`, and `during_time` in seconds.
+    static func parseVoice(_ content: String) -> PrivateVoice? {
+        guard let entry = jsonItem(content) else { return nil }
+        let md5 = stringField(entry, "voice_md5")
+        guard !md5.isEmpty else { return nil }
+        return PrivateVoice(md5: md5, seconds: Int(int64Field(entry, "during_time")))
+    }
+
+    /// Something the server tells: `userMsg` is what the user reads (empty
+    /// when it is meant for the app alone), and `eventParam` names the
+    /// two sides when the message itself does not.
+    static func parseEvent(_ content: String)
+        -> (text: String, senderId: Int64, receiverId: Int64)?
+    {
+        guard let entry = jsonItem(content), entry["eventId"] != nil else { return nil }
+        let param = entry["eventParam"] as? [String: Any]
+        return (
+            text: stringField(entry, "userMsg"),
+            senderId: int64Field(param, "fromUid"),
+            receiverId: int64Field(param, "toUid")
+        )
+    }
+
+    /// A picture message's JSON; nil when it holds no picture address.
+    static func parsePicture(_ content: String) -> (url: String, width: Int, height: Int)? {
+        guard let entry = jsonItem(content) else { return nil }
+        let big = stringField(entry, "big_src")
+        let small = stringField(entry, "src")
+        let url = big.isEmpty ? small : big
+        guard !url.isEmpty else { return nil }
+        let size = stringField(entry, "bsize").split(separator: ",")
+        let width = size.count > 0 ? Int(size[0]) ?? 0 : 0
+        let height = size.count > 1 ? Int(size[1]) ?? 0 : 0
+        return (url, width, height)
+    }
+
+    /// What a message holds that sends the uploaded picture: the same
+    /// address as big and small (the server's smaller one is a
+    /// thumbnail), shown at most 640 on its longer side.
+    static func pictureContent(picId: Int64, url: String, width: Int, height: Int) -> String {
+        let scale = min(1.0, 640.0 / Double(max(width, height, 1)))
+        let shownWidth = Int((Double(width) * scale).rounded())
+        let shownHeight = Int((Double(height) * scale).rounded())
+        let escaped = url
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        var fields = [
+            "\"bsize\":\"\(shownWidth),\(shownHeight)\"",
+            "\"big_src\":\"\(escaped)\"",
+            "\"type\":\"3\"",
+            "\"src\":\"\(escaped)\"",
+        ]
+        if picId > 0 { fields.append("\"picId\":\(picId)") }
+        fields.append("\"big_size\":\"\(width),\(height)\"")
+        return "[{\(fields.joined(separator: ","))}]"
+    }
+
+    /// Account `owner`'s copy of a pulled message, or nil when it is no
+    /// message: a control kind, an event with nothing for the user, or
+    /// one naming no other side.
+    static func item(
+        id: Int64, type: Int, senderId: Int64, receiverId: Int64,
+        content: String, time: Int64, owner: Int64
+    ) -> PrivateMessageItem? {
+        if controlTypes.contains(type) { return nil }
+        let event = plainTypes.contains(type) ? nil : parseEvent(content)
+        if let event, event.text.isEmpty { return nil }
+        let fromMe = senderId == owner
+        // One the server tells may be from nobody, or from the user
+        // themselves; then the event names the other side.
+        let named = fromMe ? receiverId : senderId
+        let peerId: Int64
+        if named != 0, event == nil || named != owner {
+            peerId = named
+        } else if let event,
+                  let fallback = [event.senderId, event.receiverId]
+                      .first(where: { $0 != 0 && $0 != owner }) {
+            peerId = fallback
+        } else {
+            return nil
+        }
+        let picture = type == 2 ? parsePicture(content) : nil
+        return PrivateMessageItem(
+            id: id, peerId: peerId, fromMe: fromMe,
+            // A notice (11) is a tip even when it is not an event.
+            type: event != nil || type == 11 ? 30 : type,
+            text: event?.text ?? (picture != nil ? "" : content),
+            picture: picture?.url,
+            pictureWidth: picture?.width ?? 0,
+            pictureHeight: picture?.height ?? 0,
+            time: time
+        )
+    }
 }
 
 enum PrivateMessageError: LocalizedError {
@@ -787,6 +963,11 @@ final class PrivateMessageStore: ObservableObject {
         var chats: [PrivateChat] = []
         var outbox: [PrivateOutboxItem] = []
         var cursors: [String: Int64] = [:]
+        /// Set once the cursors have been cleared to pull every kind
+        /// again: voices and unknown kinds were left out before, and
+        /// the cursor had already passed them. Optional so stores saved
+        /// before it existed still decode.
+        var repulledAllKinds: Bool?
     }
 
     private var data = Persisted()
@@ -798,12 +979,23 @@ final class PrivateMessageStore: ObservableObject {
     private var countsGroupId: Int64 = 0
     private var failures = 0
     private var lastFailure: Date?
+    /// The cursors were cleared for the one-time repull above, so the
+    /// next pull is not a first pull: read positions stay as they were.
+    private var clearedForRepull = false
 
     private init() {
         load()
         // A send interrupted by the app dying reads as failed, not sending.
         for index in data.outbox.indices where !data.outbox[index].failed {
             data.outbox[index].failed = true
+        }
+        if data.repulledAllKinds != true {
+            if !data.cursors.isEmpty || !data.messages.isEmpty {
+                data.cursors = [:]
+                clearedForRepull = true
+            }
+            data.repulledAllKinds = true
+            persist()
         }
     }
 
@@ -845,7 +1037,8 @@ final class PrivateMessageStore: ObservableObject {
             let mine = data.messages.filter { $0.peerId == chat.peerId }
             guard let last = mine.max(by: { $0.id < $1.id }) else { return nil }
             let unread = mine.filter {
-                !$0.fromMe && ($0.type == 1 || $0.type == 2) && $0.id > chat.readUpTo
+                !$0.fromMe && PrivateMessageParsing.countsAsUnread(type: $0.type)
+                    && $0.id > chat.readUpTo
             }.count
             return ChatRow(chat: chat, last: last, unread: unread)
         }.sorted { ($0.last?.id ?? 0) > ($1.last?.id ?? 0) }
@@ -874,14 +1067,36 @@ final class PrivateMessageStore: ObservableObject {
             data.chats[index].deletedUpTo = max(data.chats[index].deletedUpTo, maxId)
         }
         data.messages.removeAll { $0.peerId == peerId }
+        for item in data.outbox where item.peerId == peerId {
+            deleteWaitingFile(item)
+        }
         data.outbox.removeAll { $0.peerId == peerId }
         persist()
+    }
+
+    // MARK: Waiting pictures
+
+    /// Where a picture waits while it is being sent, beside the store.
+    private var waitingDirectory: URL {
+        fileURL.deletingLastPathComponent()
+            .appendingPathComponent("private-message-waiting", isDirectory: true)
+    }
+
+    func waitingPictureURL(_ item: PrivateOutboxItem) -> URL? {
+        item.pictureFile.map { waitingDirectory.appendingPathComponent($0) }
+    }
+
+    private func deleteWaitingFile(_ item: PrivateOutboxItem) {
+        if let url = waitingPictureURL(item) {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     /// Clears messages and cursors, keeping read/deleted positions, so the
     /// next pull refills history without resurrecting deleted chats.
     func clearAll() {
         data.messages = []
+        for item in data.outbox { deleteWaitingFile(item) }
         data.outbox = []
         data.cursors = [:]
         persist()
@@ -1002,7 +1217,7 @@ final class PrivateMessageStore: ObservableObject {
     func catchUp() async throws {
         guard privateGroupId != 0 else { return }
         let cursorKey = "\(owner)/\(privateGroupId)"
-        let firstPull = data.cursors[cursorKey] == nil
+        let firstPull = data.cursors[cursorKey] == nil && !clearedForRepull
         var after = data.cursors[cursorKey] ?? 1
         for _ in 0..<50 {
             let batch = try await pull(groupId: privateGroupId, afterId: after)
@@ -1013,6 +1228,9 @@ final class PrivateMessageStore: ObservableObject {
             persist()
             if batch.isEmpty { break }
         }
+        // Only once a repull has actually run: a failed pull retries
+        // as a repull, not as a first pull.
+        clearedForRepull = false
     }
 
     private func apply(_ batch: [Incoming], firstPull: Bool) {
@@ -1027,34 +1245,38 @@ final class PrivateMessageStore: ObservableObject {
                 }
                 continue
             }
-            guard [1, 2, 30].contains(message.type) else { continue }
-            let fromMe = message.senderId == owner
-            let peerId = fromMe ? message.toUid : message.senderId
-            guard peerId != 0 else { continue }
-            let chatIndex = ensureChat(peerId: peerId)
+            guard let item = PrivateMessageParsing.item(
+                id: message.id, type: message.type, senderId: message.senderId,
+                receiverId: message.toUid, content: message.content,
+                time: message.time, owner: owner
+            ) else { continue }
+            let chatIndex = ensureChat(peerId: item.peerId)
             if message.id <= data.chats[chatIndex].deletedUpTo { continue }
             // The newest message naming the peer names the conversation.
-            let peerName = fromMe ? message.toName : message.senderName
+            let peerName: String
+            let peerNameShow: String
+            let peerPortrait: String
+            if item.peerId == message.toUid {
+                peerName = message.toName
+                peerNameShow = message.toNameShow
+                peerPortrait = message.toPortrait
+            } else if item.peerId == message.senderId {
+                peerName = message.senderName
+                peerNameShow = message.senderNameShow
+                peerPortrait = message.senderPortrait
+            } else {
+                peerName = ""
+                peerNameShow = ""
+                peerPortrait = ""
+            }
             if !peerName.isEmpty {
                 data.chats[chatIndex].name = peerName
-                data.chats[chatIndex].nameShow = fromMe ? message.toNameShow : message.senderNameShow
-                data.chats[chatIndex].portrait = fromMe ? message.toPortrait : message.senderPortrait
+                data.chats[chatIndex].nameShow = peerNameShow
+                data.chats[chatIndex].portrait = peerPortrait
             }
             guard !data.messages.contains(where: { $0.id == message.id }) else { continue }
-            var item = PrivateMessageItem(
-                id: message.id, peerId: peerId, fromMe: fromMe,
-                type: message.type, text: message.content, picture: nil,
-                time: message.time
-            )
-            if message.type == 2 {
-                guard let picture = Self.parsePicture(message.content) else { continue }
-                item.text = ""
-                item.picture = picture.url
-                item.pictureWidth = picture.width
-                item.pictureHeight = picture.height
-            }
             data.messages.append(item)
-            if firstPull, !fromMe, message.time < freshAfter {
+            if firstPull, !item.fromMe, message.time < freshAfter {
                 data.chats[chatIndex].readUpTo = max(data.chats[chatIndex].readUpTo, message.id)
             }
         }
@@ -1083,17 +1305,43 @@ final class PrivateMessageStore: ObservableObject {
 
     // MARK: Sending and reading
 
-    func send(peerId: Int64, text: String) async {
+    /// Sends the picture, if any, and then the text, unless it is empty,
+    /// each a message of its own under consecutive record ids. A picture
+    /// that fails does not hold the text back.
+    func send(
+        peerId: Int64, text: String,
+        picture: Data? = nil, pictureWidth: Int = 0, pictureHeight: Int = 0
+    ) async {
+        guard picture != nil || !text.isEmpty else { return }
         let maxMessageId = data.messages.filter { $0.peerId == peerId }.map(\.id).max() ?? 0
         let maxRecordId = data.outbox.filter { $0.peerId == peerId }.map(\.recordId).max() ?? 0
-        let recordId = max(maxMessageId * 100, maxRecordId) + 1
-        let item = PrivateOutboxItem(
-            recordId: recordId, peerId: peerId, text: text,
-            time: Int64(Date().timeIntervalSince1970)
-        )
-        data.outbox.append(item)
+        var nextRecordId = max(maxMessageId * 100, maxRecordId) + 1
+        let time = Int64(Date().timeIntervalSince1970)
+        var items: [PrivateOutboxItem] = []
+        if let picture {
+            // Kept in a file while it waits: the picked picture itself
+            // does not survive the app dying, the outbox entry does.
+            let name = UUID().uuidString + ".jpg"
+            try? FileManager.default.createDirectory(
+                at: waitingDirectory, withIntermediateDirectories: true
+            )
+            try? picture.write(to: waitingDirectory.appendingPathComponent(name), options: .atomic)
+            items.append(PrivateOutboxItem(
+                recordId: nextRecordId, peerId: peerId, text: "", time: time,
+                pictureFile: name, pictureWidth: pictureWidth, pictureHeight: pictureHeight
+            ))
+            nextRecordId += 1
+        }
+        if !text.isEmpty {
+            items.append(PrivateOutboxItem(
+                recordId: nextRecordId, peerId: peerId, text: text, time: time
+            ))
+        }
+        data.outbox.append(contentsOf: items)
         persist()
-        await deliver(item)
+        for item in items {
+            await deliver(item)
+        }
     }
 
     func resend(recordId: Int64) async {
@@ -1104,8 +1352,28 @@ final class PrivateMessageStore: ObservableObject {
         await deliver(data.outbox[index])
     }
 
-    private func deliver(_ item: PrivateOutboxItem) async {
+    private func deliver(_ waiting: PrivateOutboxItem) async {
+        // Deleted with its conversation while it waited: stays deleted.
+        guard var item = data.outbox.first(where: { $0.recordId == waiting.recordId }) else {
+            return
+        }
         do {
+            if item.isPicture, item.uploaded == nil {
+                guard let url = waitingPictureURL(item),
+                      let bytes = try? Data(contentsOf: url) else {
+                    throw PrivateMessageError.connection("图片读取失败")
+                }
+                let uploaded = try await ImageUploader.uploadPrivateMessagePicture(data: bytes)
+                item.uploaded = PrivateMessageParsing.pictureContent(
+                    picId: Int64(uploaded.picId) ?? 0, url: uploaded.url,
+                    width: uploaded.width, height: uploaded.height
+                )
+                // Its conversation was deleted while it was uploading.
+                guard let index = data.outbox.firstIndex(where: { $0.recordId == item.recordId })
+                else { return }
+                data.outbox[index].uploaded = item.uploaded
+                persist()
+            }
             if !connection.isConnected {
                 // connect() returns immediately while another connect
                 // is in flight (socket set, cipher not yet), and the
@@ -1123,10 +1391,11 @@ final class PrivateMessageStore: ObservableObject {
                 privateGroupId = connection.groups.first { $0.groupType == 6 }?.groupId ?? privateGroupId
                 countsGroupId = connection.groups.first { $0.groupType == 8 }?.groupId ?? countsGroupId
             }
+            guard data.outbox.contains(where: { $0.recordId == item.recordId }) else { return }
             var dataWriter = ProtoWriter()
             dataWriter.int64(2, item.peerId)
-            dataWriter.int32(3, 1)
-            dataWriter.string(4, item.text)
+            dataWriter.int32(3, item.isPicture ? 2 : 1)
+            dataWriter.string(4, item.uploaded ?? item.text)
             dataWriter.int64(6, item.recordId)
             var request = ProtoWriter()
             request.message(1, dataWriter.data)
@@ -1140,10 +1409,17 @@ final class PrivateMessageStore: ObservableObject {
                 throw PrivateMessageError.connection("私信发送失败")
             }
             data.outbox.removeAll { $0.recordId == item.recordId }
+            deleteWaitingFile(item)
             if !data.messages.contains(where: { $0.id == result.msgId }) {
+                let picture = item.uploaded.flatMap { PrivateMessageParsing.parsePicture($0) }
                 data.messages.append(PrivateMessageItem(
                     id: result.msgId, peerId: item.peerId, fromMe: true,
-                    type: 1, text: item.text, picture: nil, time: item.time
+                    type: item.isPicture ? 2 : 1,
+                    text: item.isPicture ? "" : item.text,
+                    picture: picture?.url,
+                    pictureWidth: picture?.width ?? 0,
+                    pictureHeight: picture?.height ?? 0,
+                    time: item.time
                 ))
             }
             _ = ensureChat(peerId: item.peerId)
@@ -1234,25 +1510,6 @@ final class PrivateMessageStore: ObservableObject {
               let params = object["eventParam"] as? [String: Any],
               let value = params["readMsgId"] as? NSNumber else { return nil }
         return value.int64Value
-    }
-
-    private static func parsePicture(_ content: String) -> (url: String, width: Int, height: Int)? {
-        guard let parsed = try? JSONSerialization.jsonObject(with: Data(content.utf8)) else { return nil }
-        let entry: [String: Any]?
-        if let array = parsed as? [[String: Any]] {
-            entry = array.first
-        } else {
-            entry = parsed as? [String: Any]
-        }
-        guard let entry else { return nil }
-        let big = entry["big_src"] as? String ?? ""
-        let small = entry["src"] as? String ?? ""
-        let url = big.isEmpty ? small : big
-        guard !url.isEmpty else { return nil }
-        let size = (entry["bsize"] as? String ?? "").split(separator: ",")
-        let width = size.count > 0 ? Int(size[0]) ?? 0 : 0
-        let height = size.count > 1 ? Int(size[1]) ?? 0 : 0
-        return (url, width, height)
     }
 
     private static func parseGroupMessages(_ payload: [UInt8], groupId: Int64) -> [Incoming] {

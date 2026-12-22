@@ -57,6 +57,8 @@ struct SubPostsView: View {
             ForEach(subs) { sub in
                 SubReplyRow(
                     sub: sub,
+                    threadId: threadId,
+                    postId: post.id,
                     isAgreed: agreedPosts.contains(sub.id),
                     onAgree: { Task { await agreeSub(sub) } },
                     onOpenImage: { images, index in
@@ -86,7 +88,7 @@ struct SubPostsView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(OolongTheme.background)
-        .navigationTitle("\(post.floor) 楼的回复")
+        .navigationTitle(post.floor > 0 ? "\(post.floor) 楼的回复" : "回复")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await reload() }
         .fullScreenCover(item: $viewerRequest) { request in
@@ -117,6 +119,8 @@ struct SubPostsView: View {
     }
 
     private func reload() async {
+        // The like marks are re-read with the page, not kept over it.
+        agreedPosts = []
         page = 0
         withAnimation(OolongMotion.fadeOut) { subs = [] }
         hasMore = true
@@ -135,7 +139,10 @@ struct SubPostsView: View {
                 postId: post.id,
                 forumId: forumId,
                 page: next,
-                byTime: settings.subPostSort == "earliest",
+                // Opened at one reply, the first page is the one around it,
+                // read by time so the pages before and after are its neighbours.
+                subPostId: next == 1 ? (targetSubId ?? 0) : 0,
+                byTime: settings.subPostSort == "earliest" || (next == 1 && targetSubId != nil),
                 previewIds: next == 1 ? post.subPosts.map { $0.id } : []
             )
             // The server returns the replies in its own order; the 楼中楼排序

@@ -56,6 +56,45 @@ struct ForumThreadListView: View {
     @State private var sheet: Sheet?
     @State private var ruleText: String?
     @State private var ruleError: String?
+    /// The head picture that failed to load, by address: it gives its room
+    /// back instead of leaving a blank band over the header.
+    @State private var headImageFailedURL: String?
+    /// The header row's top in the list's coordinates, and where it rests:
+    /// past rest is a pull (the picture grows), above it the page is
+    /// scrolled (the bar's white icons go).
+    @State private var headerMinY: CGFloat?
+    @State private var headerRestMinY: CGFloat?
+    @ObservedObject private var network = NetworkMonitor.shared
+
+    /// Whether the forum's head picture gets room: it has one, the
+    /// data-saving setting lets it load (始终无图 never, 智能无图 only on
+    /// Wi-Fi — the same rule PhotoImage waits by), and it has not failed.
+    private var headImageExpected: Bool {
+        guard let headImage = forum?.headImage, !headImage.isEmpty,
+              headImageFailedURL != headImage else { return false }
+        switch settings.imageLoadType {
+        case 3: return false
+        case 1: return network.isOnWiFi
+        default: return true
+        }
+    }
+
+    private var headImageURL: URL? {
+        guard headImageExpected, let headImage = forum?.headImage else { return nil }
+        return URL(string: headImage)
+    }
+
+    /// How far the page is pulled past rest, for the picture to grow by.
+    private var pullDistance: CGFloat {
+        guard let headerMinY, let headerRestMinY else { return 0 }
+        return max(0, headerMinY - headerRestMinY)
+    }
+
+    /// The bar sits over the picture, unscrolled: its icons go white.
+    private var barOverPicture: Bool {
+        guard headImageExpected, let headerMinY, let headerRestMinY else { return false }
+        return headerMinY >= headerRestMinY - 30
+    }
 
     /// One sheet at a time for this list's own presentations: the composer and
     /// the forum rules. (The login sheet stays on `rowActions.showLogin`: that
@@ -111,6 +150,9 @@ struct ForumThreadListView: View {
         }
         .navigationTitle(forumName)
         .navigationBarTitleDisplayMode(.inline)
+        // Over the forum's picture the bar's title and icons go white,
+        // until the page scrolls and the bar's own background comes in.
+        .toolbarColorScheme(barOverPicture ? .dark : nil, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -246,19 +288,61 @@ struct ForumThreadListView: View {
     /// handle each piece in reasonable time.
     @ViewBuilder
     private var threadList: some View {
+        // The forum's picture is pinned to the top of the screen behind the
+        // list, melting into the page where the header is; the header row
+        // leaves room for it and the opaque rows below cover it as they
+        // scroll up. It grows from the top as the page is pulled.
+        ZStack(alignment: .top) {
+            OolongTheme.background.ignoresSafeArea()
+            if let headImageURL {
+                ForumHeadImage(url: headImageURL, pull: pullDistance) {
+                    withAnimation(OolongMotion.settle) {
+                        headImageFailedURL = forum?.headImage
+                    }
+                }
+            }
+            list
+        }
+        .coordinateSpace(name: "forumList")
+        .onPreferenceChange(ForumHeaderOffsetKey.self) { minY in
+            guard let minY else { return }
+            if headerRestMinY == nil { headerRestMinY = minY }
+            if abs((headerMinY ?? minY) - minY) > 0.5 { headerMinY = minY }
+        }
+        .onChange(of: headImageExpected) { _ in
+            // The room above the header changed, so where it rests did too.
+            headerRestMinY = nil
+            headerMinY = nil
+        }
+    }
+
+    private var list: some View {
         List {
             if let forum {
                 Section {
-                    ForumHeaderView(
-                        forum: forum,
-                        isFollowing: following,
-                        isSignedToday: signedToday,
-                        signedDays: signedDays,
-                        busy: followBusy,
-                        signBusy: signBusy,
-                        onToggleFollow: { Task { await toggleFollow() } },
-                        onSign: { Task { await signToday() } },
-                        onOpenRules: { Task { await loadRule() } }
+                    VStack(spacing: 0) {
+                        if headImageExpected {
+                            Color.clear.frame(height: 96)
+                        }
+                        ForumHeaderView(
+                            forum: forum,
+                            isFollowing: following,
+                            isSignedToday: signedToday,
+                            signedDays: signedDays,
+                            busy: followBusy,
+                            signBusy: signBusy,
+                            onToggleFollow: { Task { await toggleFollow() } },
+                            onSign: { Task { await signToday() } },
+                            onOpenRules: { Task { await loadRule() } }
+                        )
+                    }
+                    .background(
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: ForumHeaderOffsetKey.self,
+                                value: proxy.frame(in: .named("forumList")).minY
+                            )
+                        }
                     )
                     .listRowInsets(EdgeInsets(top: 8, leading: OolongTheme.padding, bottom: 8, trailing: OolongTheme.padding))
                     .listRowSeparator(.hidden)
@@ -335,6 +419,7 @@ struct ForumThreadListView: View {
                         .padding(.vertical, 6)
                         .background(OolongTheme.inset, in: Capsule())
                 }
+                .listRowBackground(OolongTheme.background)
             }
 
             if let errorMessage {
@@ -405,10 +490,10 @@ struct ForumThreadListView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(OolongTheme.background)
             }
+            .listRowBackground(OolongTheme.background)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(OolongTheme.background)
         .id("forumTop")
     }
 
@@ -661,6 +746,10 @@ struct ForumThreadListView: View {
     }
 
     private func reload() async {
+        // A custom tab cannot load until a page has told the forum's id.
+        // Bail before clearing: the list on screen stays until it can load,
+        // instead of emptying for a load that never runs.
+        if case .custom = selectedTab, forum == nil { return }
         // Loading already: the gate remembers this reload and loadMore runs
         // it when the current page lands (discarding that page).
         guard loadGate.requestReload(isLoading: isLoading) else { return }
@@ -692,6 +781,11 @@ struct ForumThreadListView: View {
             do {
                 let next = page + 1
                 let result: ForumPage
+                // Every fixed tab names itself in the request, 最新 included
+                // (503/最新/14), with the forum's id when a page has told it
+                // and 0 until then: opening asks once, for the tab shown,
+                // instead of taking the server's pick and asking again.
+                // 精华 and 热门 need no forum guard for the same reason.
                 switch selectedTab {
                 case .latest:
                     result = try await OolongAPI.shared.forumPage(
@@ -699,10 +793,13 @@ struct ForumThreadListView: View {
                         page: next,
                         sortType: sortType,
                         loadType: next == 1 ? 1 : 3,
-                        refresh: refresh && next == 1
+                        refresh: refresh && next == 1,
+                        tabId: 503,
+                        tabName: "最新",
+                        tabType: 14,
+                        forumId: forum?.id ?? 0
                     )
                 case .good:
-                    guard let forum else { return }
                     result = try await OolongAPI.shared.forumPage(
                         forumName: forumName,
                         page: next,
@@ -712,10 +809,9 @@ struct ForumThreadListView: View {
                         tabId: 301,
                         tabName: "精华",
                         tabType: 12,
-                        forumId: forum.id
+                        forumId: forum?.id ?? 0
                     )
                 case .hot:
-                    guard let forum else { return }
                     result = try await OolongAPI.shared.forumPage(
                         forumName: forumName,
                         page: next,
@@ -725,7 +821,7 @@ struct ForumThreadListView: View {
                         tabId: 1,
                         tabName: "热门",
                         tabType: 13,
-                        forumId: forum.id
+                        forumId: forum?.id ?? 0
                     )
                 case .custom(let tab):
                     guard let forum else { return }
@@ -776,8 +872,82 @@ struct ForumThreadListView: View {
     }
 }
 
+/// The header row's top in the list's coordinates, for the head picture's
+/// pull-to-grow and the bar's white icons.
+private struct ForumHeaderOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+/// The picture a forum has set for the top of its page, from the top of
+/// the screen, melting into the page where the header's avatar and name
+/// are. Black over its top keeps the bar's white buttons clear of a light
+/// picture. Pulled down by [pull], it grows from the top of the screen
+/// and darkens a little, so it stays behind the header going down and
+/// the refresh spinner shows on it.
+private struct ForumHeadImage: View {
+    let url: URL
+    let pull: CGFloat
+    var onFailed: () -> Void
+
+    @StateObject private var loader = RemoteImageLoader()
+
+    /// From the top of the screen to below the header's name row.
+    private static let height: CGFloat = 250
+
+    var body: some View {
+        Group {
+            if let image = loader.image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Color.clear
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.height)
+        .clipped()
+        .overlay {
+            // The shade under the bar, then darker as it is pulled.
+            ZStack {
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.6), location: 0),
+                    .init(color: .black.opacity(0.35), location: 0.31),
+                    .init(color: .clear, location: 0.52),
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
+            Color.black.opacity(0.3 * min(1, pull / 56))
+            }
+        }
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0.4),
+                    .init(color: .clear, location: 0.88),
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
+        }
+        .scaleEffect(1 + pull / Self.height, anchor: .top)
+        .opacity(loader.image == nil ? 0 : 1)
+        .animation(OolongMotion.fadeIn, value: loader.image != nil)
+        .ignoresSafeArea(.container, edges: .top)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: url) { loader.load(url) }
+        .onChange(of: loader.failed) { failed in
+            if failed { onFailed() }
+        }
+    }
+}
+
 /// The forum's own header: avatar, name, member and thread counts, the level the account is at,
-/// and the full-width follow button. Tapping the top row opens the forum rules; the
+/// and the follow/sign capsule beside the name. Tapping the avatar or name opens the forum rules; the
 /// stats sit value-over-label, and when the forum is followed the level block sits
 /// at the row's right end instead of a third stat.
 struct ForumHeaderView: View {
@@ -800,24 +970,31 @@ struct ForumHeaderView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button(action: { onOpenRules?() }) {
-                HStack(spacing: 12) {
-                    AvatarView(url: forum.avatarURL, name: forum.name, size: 64, ring: true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(forum.name)
-                            .font(.system(size: 24, weight: .bold))
-                            .lineLimit(1)
-                        if !forum.slogan.isEmpty {
-                            Text(forum.slogan)
-                                .font(.system(size: 13))
-                                .foregroundStyle(OolongTheme.secondaryText)
+            // The follow/sign capsule sits at the end of the name's row,
+            // not on a row of its own: the threads start higher.
+            HStack(spacing: 12) {
+                Button(action: { onOpenRules?() }) {
+                    HStack(spacing: 12) {
+                        AvatarView(url: forum.avatarURL, name: forum.name, size: 64, ring: true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(forum.name)
+                                .font(.system(size: 24, weight: .bold))
                                 .lineLimit(1)
+                            if !forum.slogan.isEmpty {
+                                Text(forum.slogan)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(OolongTheme.secondaryText)
+                                    .lineLimit(1)
+                            }
                         }
                     }
-                    Spacer()
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 8)
+                if onToggleFollow != nil {
+                    joinCapsule
                 }
             }
-            .buttonStyle(.plain)
 
             // The stats, value over label. When followed, the level block takes
             // the row's right end; otherwise the level is the third stat.
@@ -836,49 +1013,59 @@ struct ForumHeaderView: View {
                 }
             }
 
-            if let onToggleFollow {
-                // One button, three jobs: 关注 follows (and signs), 签到 signs,
-                // 已签 is a state, not an action. The tap routes by state, so
-                // tapping 签到 never unfollows by mistake.
-                Button(action: {
-                    if isFollowing {
-                        onSign?()
-                    } else {
-                        onToggleFollow()
-                    }
-                }) {
-                    if busy || signBusy {
-                        ProgressView().controlSize(.small)
-                            .transition(.opacity)
-                    } else if !isFollowing {
-                        Text("关注")
-                            .transition(.opacity)
-                    } else if isSignedToday {
-                        Label(signedDays > 0 ? "已签 \(signedDays) 天" : "已签", systemImage: "checkmark")
-                            .transition(.opacity)
-                    } else {
-                        Text("签到")
-                            .transition(.opacity)
-                    }
-                }
-                .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(
-                    (!isFollowing || !isSignedToday) ? OolongTheme.accentDeep : OolongTheme.inset,
-                    in: Capsule()
-                )
-                .foregroundStyle(
-                    (!isFollowing || !isSignedToday) ? Color.white : OolongTheme.accentText
-                )
-                .buttonStyle(PressButtonStyle(scale: 0.98))
-                .animation(OolongMotion.snap, value: isFollowing)
-                .animation(OolongMotion.snap, value: isSignedToday)
-                .animation(OolongMotion.snap, value: busy || signBusy)
-                .disabled(busy || signBusy || (isFollowing && isSignedToday))
-                .accessibilityLabel(!isFollowing ? "关注" : isSignedToday ? "已签到" : "签到")
-            }
         }
+    }
+
+    /// One capsule, three jobs: 关注 follows (and signs), 签到 signs,
+    /// 已签 N 天 is a state, not an action. The tap routes by state, so
+    /// tapping 签到 never unfollows by mistake. VoiceOver hears the full
+    /// 已连续签到 N 天 where the capsule shows the short count.
+    private var joinCapsule: some View {
+        Button(action: {
+            if isFollowing {
+                onSign?()
+            } else {
+                onToggleFollow?()
+            }
+        }) {
+            Group {
+                if busy || signBusy {
+                    ProgressView().controlSize(.small)
+                        .transition(.opacity)
+                } else if !isFollowing {
+                    Text("关注")
+                        .transition(.opacity)
+                } else if isSignedToday {
+                    Label(signedDays > 0 ? "已签 \(signedDays) 天" : "已签", systemImage: "checkmark")
+                        .transition(.opacity)
+                } else {
+                    Text("签到")
+                        .transition(.opacity)
+                }
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 16)
+            .frame(minWidth: 76, minHeight: 36)
+        }
+        .font(.subheadline.weight(.semibold))
+        .background(
+            (!isFollowing || !isSignedToday) ? OolongTheme.accentDeep : OolongTheme.inset,
+            in: Capsule()
+        )
+        .foregroundStyle(
+            (!isFollowing || !isSignedToday) ? Color.white : OolongTheme.accentText
+        )
+        .buttonStyle(PressButtonStyle(scale: 0.98))
+        .animation(OolongMotion.snap, value: isFollowing)
+        .animation(OolongMotion.snap, value: isSignedToday)
+        .animation(OolongMotion.snap, value: busy || signBusy)
+        .disabled(busy || signBusy || (isFollowing && isSignedToday))
+        .accessibilityLabel(
+            !isFollowing ? "关注"
+                : isSignedToday
+                    ? (signedDays > 0 ? "已连续签到 \(signedDays) 天" : "已签到")
+                    : "签到"
+        )
     }
 
     @ViewBuilder

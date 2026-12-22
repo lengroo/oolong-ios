@@ -23,6 +23,20 @@ struct ThreadDetailView: View {
     /// the skeleton stays off and the old floors are not swapped for placeholders.
     @State private var errorMessage: String?
     @State private var toast: String?
+    /// A note with a button — 继续看 where reading stopped, 查看 a reply just
+    /// sent. Local to this page, so it goes away with the page that asked
+    /// for it; the token keeps an older note's timer from clearing a newer one.
+    private enum ToastAction {
+        case resume(postId: Int64, seeLz: Bool)
+        case viewReply(postId: Int64)
+    }
+    private struct ButtonToast {
+        let token: UUID
+        let text: String
+        let button: String
+        let action: ToastAction
+    }
+    @State private var buttonToast: ButtonToast?
     @State private var sortType = 0
     @State private var sortApplied = false
     @State private var onlyAuthor = false
@@ -51,6 +65,7 @@ struct ThreadDetailView: View {
     @State private var stored = false
     @State private var confirmDelete: PostModel?
     @State private var viewerRequest: ViewerRequest?
+    @State private var memberAuthor: TiebaUser?
     @State private var playingVideo: TiebaVideo?
     @State private var isFollowing = false
     /// Whether this page reads a saved copy instead of the network: the list
@@ -76,19 +91,52 @@ struct ThreadDetailView: View {
     /// The floor to scroll to after a reply of mine lands on the last page:
     /// set once the new floor is in the list, consumed by scrollContent.
     @State private var scrollToPostId: Int64?
+    /// Whether that scroll lands the floor at the top (a jump, an anchor) or
+    /// the bottom (a reply just sent at the end).
+    @State private var scrollAnchorTop = false
+    /// The floor lit up briefly after an anchor load lands on it.
+    @State private var highlightedPostId: Int64?
+    /// The opening post, kept apart from the loaded floors: an anchor load
+    /// replaces the floors with the page around its target, which need not
+    /// carry the first floor, and the header still renders it.
+    @State private var firstPost: PostModel?
+    /// Floors on screen now, for where a reply just sent comes in and for
+    /// the place reading has got to.
+    @State private var visiblePostIds: Set<Int64> = []
+    /// The pending write of the reading place, debounced a second behind
+    /// the last floor that came on screen.
+    @State private var readPlaceTask: Task<Void, Never>?
+    /// The continue-reading offer is made once per opening.
+    @State private var offeredResume = false
+    /// A scope change made by resuming, whose reload the anchor load replaces.
+    @State private var suppressScopeReload = false
+    /// The first load has run: coming back from a floor's replies page does
+    /// not load the thread again from its start.
+    @State private var didInitialLoad = false
 
     /// seeLz opens the thread showing only the original poster; initialSortType is an
-    /// order of the thread's own (0 正序 / 1 倒序 / 2 热门）, from the 收藏页的打开设置.
-    /// Without one the thread opens by the global 打开时倒序浏览 setting.
-    /// offline opens a saved copy instead of the network.
+    /// order of the thread's own (0 正序 / 1 倒序 / 2 推荐）, from the 收藏页的打开设置.
+    /// Without one the thread opens by the global 楼层排序 setting.
+    /// targetPostId opens the thread at that floor, oldest first, and
+    /// targetSubPostId at that reply inside it. offline opens a saved copy
+    /// instead of the network.
     private let initialSortType: Int?
+    private let targetPostId: Int64?
+    private let targetSubPostId: Int64?
 
-    init(thread: ThreadSummary, forumName: String, seeLz: Bool = false, initialSortType: Int? = nil, offline: Bool = false) {
+    init(thread: ThreadSummary, forumName: String, seeLz: Bool = false, initialSortType: Int? = nil, offline: Bool = false, targetPostId: Int64? = nil, targetSubPostId: Int64? = nil) {
         self.thread = thread
         self.forumName = forumName
         self.initialSortType = initialSortType
+        self.targetPostId = targetPostId
+        self.targetSubPostId = targetSubPostId
         _onlyAuthor = State(initialValue: seeLz)
         _offline = State(initialValue: offline)
+        // Opened at a floor, the replies go from the oldest.
+        if targetPostId != nil {
+            _sortType = State(initialValue: 0)
+            _sortApplied = State(initialValue: true)
+        }
     }
 
     private var current: ThreadSummary { threadInfo ?? thread }
@@ -116,8 +164,17 @@ struct ThreadDetailView: View {
     private var isOwnThread: Bool { current.author?.id == account.session?.uidValue }
     /// The first post, when it has loaded. The header renders it as the opening
     /// post, so the list below starts at the second floor instead of repeating it.
-    private var opPost: PostModel? { posts.first { $0.floor == 1 } }
+    private var opPost: PostModel? { firstPost ?? posts.first { $0.floor == 1 } }
     private var floors: [PostModel] { posts.filter { $0.floor != 1 } }
+    /// Whether the pages can be jumped to: both orders by time page by
+    /// number — a page holds the same replies in each — but 推荐 has no
+    /// pages to jump in, and a saved copy's pages run the other way 倒序.
+    private var canJump: Bool {
+        (sortType == 0 || sortType == 1) && !(offline && sortType == 1)
+    }
+    private var sortName: String {
+        sortType == 2 ? "推荐" : sortType == 1 ? "倒序" : "正序"
+    }
     private var isThreadLiked: Bool { threadLikedOverride ?? current.hasAgree }
     /// The thread's like count, adjusted by a tap until the next reload re-reads it.
     private var shownThreadAgreeNum: Int {
@@ -128,8 +185,12 @@ struct ThreadDetailView: View {
         ZStack(alignment: .bottom) {
             scrollContent
 
-            if !settings.hideReply, !offline {
-                replyCapsule
+            VStack(spacing: 8) {
+                toastView
+                    .padding(.bottom, !settings.hideReply && !offline ? 0 : 100)
+                if !settings.hideReply, !offline {
+                    replyCapsule
+                }
             }
         }
         .animation(OolongMotion.settle, value: settings.hideReply)
@@ -170,12 +231,23 @@ struct ThreadDetailView: View {
 
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Menu {
+                        sortPicker
+                    } label: {
+                        Label("排序：\(sortName)", systemImage: sortType == 2 ? "flame" : "arrow.up.arrow.down")
+                    }
                     Button {
-                        jumpText = String(page + 1)
+                        jumpText = String(max(page, 1))
                         showJump = true
                     } label: {
-                        Label("跳转页", systemImage: "arrow.up.arrow.down.circle")
+                        // Outside 正序 the page on screen isn't known, so the
+                        // menu gives the number of pages instead.
+                        Label(
+                            sortType == 0 && page > 0 ? "跳转页（\(page) / \(totalPages)）" : "跳转页（共 \(totalPages) 页）",
+                            systemImage: "arrow.up.arrow.down.circle"
+                        )
                     }
+                    .disabled(!canJump)
                     Button {
                         Task { await toggleStore() }
                     } label: {
@@ -258,27 +330,48 @@ struct ThreadDetailView: View {
             await reload()
         }
         .task {
+            guard !didInitialLoad else { return }
+            didInitialLoad = true
             if !sortApplied {
-                // 热门 is the server's ranking; an offline page opens in 正序 instead.
-                let wanted = initialSortType ?? (settings.threadDescSort ? 1 : 0)
+                // 推荐 is the server's pick; a saved copy opens in 正序 instead.
+                let wanted = initialSortType ?? settings.threadSort
                 sortType = offline && wanted == 2 ? 0 : wanted
                 sortApplied = true
             }
             refreshOfflineState()
-            await reload()
+            // Where reading stopped last time, read before this visit is
+            // recorded over it.
+            let place = resumePlace()
+            if let targetPostId, !offline {
+                await anchorLoad(postId: targetPostId, subPostId: targetSubPostId)
+            } else {
+                await reload()
+            }
+            if let place { offerResume(place) }
             if !offline { await loadFollowState() }
         }
         .onChange(of: sortType) { _ in Task { await reload() } }
-        .onChange(of: onlyAuthor) { _ in Task { await reload() } }
+        .onChange(of: onlyAuthor) { _ in
+            if suppressScopeReload {
+                suppressScopeReload = false
+            } else {
+                Task { await reload() }
+            }
+        }
         .alert("跳转页", isPresented: $showJump) {
             TextField("页码", text: $jumpText)
                 .keyboardType(.numberPad)
             Button("跳转") {
                 Task { await jumpToPage(Int(jumpText) ?? 1) }
             }
+            .disabled(!canJump)
             Button("取消", role: .cancel) {}
         } message: {
-            Text("当前第 \(page + 1) 页，共 \(totalPages) 页")
+            // Outside 正序 the page on screen isn't known, so the dialog
+            // gives the number of pages instead.
+            Text(sortType == 0 && page > 0
+                ? "当前第 \(page) 页，共 \(totalPages) 页"
+                : "共 \(totalPages) 页")
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
@@ -313,6 +406,9 @@ struct ThreadDetailView: View {
             }
         }
         .fullScreenCover(item: $viewerRequest) { request in
+            .sheet(item: $memberAuthor) { author in
+                ForumMemberSheetView(author: author, forumId: forumId, forumName: forumName)
+            }
             PhotoViewer(images: request.images, startIndex: request.startIndex, threadId: request.threadId, forumId: request.forumId, loadReplies: request.loadReplies, loadSubReplies: request.loadSubReplies)
         }
         .fullScreenCover(item: $playingVideo) { video in
@@ -348,10 +444,60 @@ struct ThreadDetailView: View {
                 // the app died right after the "已回复" toast. Defer both out
                 // of the update cycle.
                 Task { @MainActor in
-                    withAnimation(OolongMotion.settle) { proxy.scrollTo(id, anchor: .bottom) }
+                    withAnimation(OolongMotion.settle) {
+                        proxy.scrollTo(id, anchor: scrollAnchorTop ? .top : .bottom)
+                    }
                     scrollToPostId = nil
                 }
             }
+        }
+    }
+
+    /// The note over the list, plain or with its button. It floats, so it is
+    /// seen wherever the reading has got to, not only at the top.
+    @ViewBuilder
+    private var toastView: some View {
+        if let buttonToast {
+            HStack(spacing: 12) {
+                Text(buttonToast.text)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(OolongTheme.emphasis)
+                Spacer()
+                Button(buttonToast.button) {
+                    let action = buttonToast.action
+                    self.buttonToast = nil
+                    Task { await runToastAction(action) }
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(OolongTheme.accentText)
+                .buttonStyle(PressButtonStyle(scale: 0.95))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(OolongTheme.emphasisSoft, in: RoundedRectangle(cornerRadius: OolongTheme.smallRadius, style: .continuous))
+            .padding(.horizontal, OolongTheme.padding)
+            .transition(OolongMotion.swap)
+        } else if let toast {
+            Text(toast)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(OolongTheme.emphasis)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(OolongTheme.emphasisSoft, in: RoundedRectangle(cornerRadius: OolongTheme.smallRadius, style: .continuous))
+                .padding(.horizontal, OolongTheme.padding)
+                .transition(OolongMotion.swap)
+        }
+    }
+
+    /// The orders the replies can take, 推荐 first; a saved copy has no
+    /// server's pick to offer.
+    private var sortPicker: some View {
+        Picker("排序", selection: $sortType) {
+            if !offline {
+                Text("推荐").tag(2)
+            }
+            Text("正序").tag(0)
+            Text("倒序").tag(1)
         }
     }
 
@@ -385,18 +531,6 @@ struct ThreadDetailView: View {
                             .padding(.vertical, 8)
                             .transition(.opacity)
                     }
-                    if let toast {
-                        Text(toast)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(OolongTheme.emphasis)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(OolongTheme.emphasisSoft, in: RoundedRectangle(cornerRadius: OolongTheme.smallRadius, style: .continuous))
-                            .padding(.horizontal, OolongTheme.padding)
-                            .padding(.vertical, 6)
-                            .transition(OolongMotion.swap)
-                    }
-
                     if !posts.isEmpty {
                         replyHeaderRow
                     }
@@ -439,6 +573,7 @@ struct ThreadDetailView: View {
                     ForEach(floors) { post in
                         PostCell(
                             post: post,
+                            threadId: current.id,
                             agreedPosts: agreedPosts,
                             isOriginalPoster: post.author?.id == current.author?.id && current.author != nil,
                             expandedSubPosts: expanded[post.id],
@@ -478,8 +613,17 @@ struct ThreadDetailView: View {
                             onOpenVideo: { video in
                                 playingVideo = video
                             },
-                            showMedia: !settings.hideMedia
+                            showMedia: !settings.hideMedia,
+                            onOpenMember: { memberAuthor = $0 },
+                            onToast: { showToast($0) }
                         )
+                        .id(post.id)
+                        .background(highlightedPostId == post.id ? OolongTheme.accentSoft : Color.clear)
+                        .onAppear {
+                            visiblePostIds.insert(post.id)
+                            noteVisible(post)
+                        }
+                        .onDisappear { visiblePostIds.remove(post.id) }
                         .task {
                             if post.id == floors.last?.id { await loadMore() }
                         }
@@ -502,6 +646,21 @@ struct ThreadDetailView: View {
         .animation(OolongMotion.fadeIn, value: isLoading)
     }
 
+    /// Saves every picture of a floor or reply at once, in reading order.
+    private func saveAll(_ images: [RichContent]) {
+        let urls = images.filter { $0.type != 20 }.compactMap { $0.fullImageURL }
+        guard urls.count > 1 else { return }
+        showToast("正在保存 \(urls.count) 张图片")
+        Task {
+            do {
+                let saved = try await PhotoSaver.saveAllPictures(urls: urls)
+                showToast(saved == urls.count ? "已保存 \(saved) 张图片" : "已保存 \(saved)/\(urls.count) 张图片")
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
     /// The title and author, with no forum chip and no stats row: the forum lives
     /// in the top bar, and the counts live in the reply header and the pills below.
     private var headerTop: some View {
@@ -515,7 +674,11 @@ struct ThreadDetailView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .lineLimit(1)
                     if author.level > 0 {
-                        TagBadge(text: "Lv.\(author.level)", tint: OolongTheme.emphasis)
+                        Button { memberAuthor = author } label: {
+                            TagBadge(text: "Lv.\(author.level)", tint: OolongTheme.emphasis)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("查看本吧等级")
                     }
                 }
                 Text(current.createdDate.relativeDescription)
@@ -535,14 +698,15 @@ struct ThreadDetailView: View {
             EmoticonText(contents: op.contents, font: .system(size: 17))
                 .contextMenu {
                     Button {
-                        UIPasteboard.general.string = op.text
+                        UIPasteboard.general.string = op.copiedText
                     } label: {
                         Label("复制文字", systemImage: "doc.on.doc")
                     }
-                    Button {
-                        UIPasteboard.general.string = "https://tieba.baidu.com/p/\(op.threadId)/p/\(op.id)"
-                    } label: {
-                        Label("复制楼层链接", systemImage: "link")
+                    // The first floor's link is the thread's, in the thread's own menu.
+                    if op.images.filter({ $0.type != 20 }).count > 1 {
+                        Button { saveAll(op.images) } label: {
+                            Label("保存全部图片", systemImage: "square.and.arrow.down.on.square")
+                        }
                     }
                 }
             if !settings.hideMedia {
@@ -634,19 +798,20 @@ struct ThreadDetailView: View {
                 .font(.subheadline.weight(.semibold))
             Spacer()
             Menu {
-                Picker("排序", selection: $sortType) {
-                    Text("正序").tag(0)
-                    Text("倒序").tag(1)
-                    Text("热门").tag(2)
-                }
+                sortPicker
             } label: {
                 HStack(spacing: 4) {
-                    Text(sortType == 0 ? "正序" : sortType == 1 ? "倒序" : "热门")
+                    if sortType == 2 {
+                        Image(systemName: "flame.fill")
+                    }
+                    Text(sortName)
                     Image(systemName: "chevron.up.chevron.down")
                 }
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(OolongTheme.secondaryText)
             }
+            .accessibilityLabel("排序")
+            .accessibilityValue(sortName)
             Picker("范围", selection: $onlyAuthor) {
                 Text("全部").tag(false)
                 Text("只看楼主").tag(true)
@@ -686,62 +851,202 @@ struct ThreadDetailView: View {
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
-    /// Walks the pages up to the one asked for, so a long thread can be skipped into.
+    /// Opens the replies at the page asked for, in place of what is loaded:
+    /// a page holds the same replies 正序 and 倒序, so both can be jumped in.
     private func jumpToPage(_ target: Int) async {
-        let goal = max(1, target)
-        guard goal != page + 1 else { return }
-        posts = []
-        expanded = [:]
-        page = 0
-        hasMore = true
-        while page < goal - 1 && hasMore {
-            await loadMore()
+        guard canJump else { return }
+        let goal = min(max(1, target), max(1, totalPages))
+        await performLoad(replacing: true, page: goal, anchorId: nil, refresh: true)
+        await loadPastEmptyPages()
+        if let first = floors.first {
+            scrollAnchorTop = true
+            scrollToPostId = first.id
         }
-        await loadMore(refresh: true)
     }
 
     private func reload() async {
-        // Loading already: the gate remembers this reload and loadMore runs
-        // it when the current page lands (discarding that page).
+        // Loading already: the gate remembers this reload and the load in
+        // flight runs it when it lands (discarding that page).
         guard loadGate.requestReload(isLoading: isLoading) else { return }
+        // The like marks are re-read with the page, not kept over it: a
+        // thread liked meanwhile shows as liked when it is opened again.
+        agreedPosts = []
+        threadLikedOverride = nil
+        expanded = [:]
         page = 0
         totalPages = 1
         withAnimation(OolongMotion.fadeOut) { posts = [] }
         hasMore = true
-        await loadMore(refresh: true)
+        await performLoad(replacing: true, page: 1, anchorId: nil, refresh: true)
+        await loadPastEmptyPages()
     }
 
-    /// After a reply lands on the server, show it — upstream does the same
-    /// through SentReplies → onReplySent. A reply under a floor refreshes that
-    /// floor's sub-posts where they are shown inline (classic style keeps them
-    /// on their own page, so there is nothing to refresh here — opening that
-    /// page fetches them fresh); a new floor is fetched on the last page, then
-    /// scrolled into view.
+    /// A page of only adverts leaves no floor on screen to trigger the next
+    /// load, and is not the end of the thread: page on past it.
+    private func loadPastEmptyPages() async {
+        var steps = 0
+        while floors.isEmpty, hasMore, page < totalPages, steps < 10 {
+            steps += 1
+            await loadMore()
+        }
+    }
+
+    /// Opens the thread at one floor: the page around it (pn=0, pid), oldest
+    /// first unless `sort` says otherwise, lit up once it lands. A reply
+    /// inside the floor opens its replies page at it, where that floor is in
+    /// the page loaded; otherwise the floor itself is the landing.
+    private func anchorLoad(postId: Int64, subPostId: Int64? = nil, sort: Int? = nil, seeLz: Bool? = nil) async {
+        await performLoad(
+            replacing: true, page: 0, anchorId: postId, refresh: true,
+            sortOverride: sort, seeLzOverride: seeLz
+        )
+        guard posts.contains(where: { $0.id == postId }) else { return }
+        highlightedPostId = postId
+        scrollAnchorTop = true
+        scrollToPostId = postId
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if highlightedPostId == postId {
+                withAnimation(OolongMotion.fadeOut) { highlightedPostId = nil }
+            }
+        }
+        if let subPostId, let floor = posts.first(where: { $0.id == postId }) {
+            subPostsTargetId = subPostId
+            subPostsFloor = floor
+        }
+    }
+
+    /// Where reading stopped last time, when offering to go on from there
+    /// fits this opening: from the start, oldest first, online, not opened
+    /// at a floor and not in an order of the thread's own (the 收藏页）.
+    private func resumePlace() -> (postId: Int64, floor: Int, seeLz: Bool)? {
+        guard !offline, targetPostId == nil, initialSortType == nil, sortType == 0 else { return nil }
+        return ThreadHistory.place(threadId: current.id)
+    }
+
+    private func offerResume(_ place: (postId: Int64, floor: Int, seeLz: Bool)) {
+        guard !offeredResume else { return }
+        offeredResume = true
+        showButtonToast(
+            "上次看到第\(place.floor)楼", button: "继续看",
+            action: .resume(postId: place.postId, seeLz: place.seeLz)
+        )
+    }
+
+    /// Goes on from where reading stopped, among the author's floors alone
+    /// if that is how it was read.
+    private func resume(postId: Int64, seeLz: Bool) async {
+        if onlyAuthor != seeLz {
+            suppressScopeReload = true
+            onlyAuthor = seeLz
+        }
+        await anchorLoad(postId: postId, sort: 0, seeLz: seeLz)
+    }
+
+    /// A floor came on screen: oldest first, past the first floors, it is
+    /// where reading has got to, written a second behind the last such
+    /// floor. A reply without a floor marks no place to go back to.
+    private func noteVisible(_ post: PostModel) {
+        guard !offline, sortType == 0, post.floor > ThreadHistory.firstFloors else { return }
+        let thread = current
+        let seeLz = onlyAuthor
+        readPlaceTask?.cancel()
+        readPlaceTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            ThreadHistory.record(
+                thread: thread, forumName: forumName,
+                readPostId: post.id, readFloor: post.floor,
+                readSeeLz: seeLz, readInOrder: true
+            )
+        }
+    }
+
+    /// After a reply lands on the server, the page stays where the user was
+    /// reading. A reply inside a floor refreshes that floor's replies where
+    /// they are shown inline (classic style keeps them on their own page,
+    /// fetched fresh when opened) and does not scroll. A new floor right by
+    /// what is on screen — the last floor of a thread loaded to its end, or
+    /// 倒序 the first — is scrolled to; any other is a button away. In 推荐，
+    /// or among the author's floors alone when the user is not the author,
+    /// the list as shown has no place for it, so the note is plain.
     private func didSendReply(_ result: AddPostResult, replyTo: PostModel?) async {
-        showToast("已回复")
         if let replyTo {
+            showToast("已回复")
             if expanded[replyTo.id] != nil || settings.subPostStyle != "classic" {
                 await expandFloor(replyTo)
             }
-            // The new sub-post lives under this floor: bring the floor into
-            // view so the reply is actually seen.
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            scrollToPostId = replyTo.id
             return
         }
-        guard !offline else { return }
-        if sortType == 0 {
+        guard !offline, result.postId != 0 else {
+            showToast("已回复")
+            return
+        }
+        let showsOwn = sortType != 2 && (!onlyAuthor || isOwnThread)
+        guard showsOwn else {
+            showToast("已回复")
+            return
+        }
+        let near: Bool
+        switch sortType {
+        case 0:
+            near = !hasMore && (floors.last.map { visiblePostIds.contains($0.id) } ?? true)
+        case 1:
+            near = floors.first.map { visiblePostIds.contains($0.id) } ?? true
+        default:
+            near = false
+        }
+        if near {
+            showToast("已回复")
+            if sortType == 0 {
+                await loadLatestFloor()
+                guard posts.contains(where: { $0.id == result.postId }) else { return }
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                scrollAnchorTop = false
+                scrollToPostId = result.postId
+            } else {
+                // Newest first, the new floor comes in at the top.
+                await performLoad(replacing: true, page: 1, anchorId: nil, refresh: true)
+                guard posts.contains(where: { $0.id == result.postId }) else { return }
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                scrollAnchorTop = true
+                scrollToPostId = result.postId
+            }
+            return
+        }
+        // At the end of a thread loaded whole, the new floor appends in its
+        // turn without moving the page; further off, it is fetched only
+        // when the button asks.
+        if sortType == 0, !hasMore {
             await loadLatestFloor()
-            // Only scroll to a floor that is actually in the list: scrolling
-            // to a missing id is a no-op at best.
-            guard result.postId != 0, posts.contains(where: { $0.id == result.postId }) else { return }
-            // Let the new floor lay out before scrolling to it.
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            scrollToPostId = result.postId
-        } else {
-            // Newest-first and hottest-first put the new floor at the top, not the
-            // end: a plain refresh of the first page shows it.
-            await reload()
+        }
+        showButtonToast("已回复", button: "查看", action: .viewReply(postId: result.postId))
+    }
+
+    /// Goes to a reply just sent: scrolled to when it is already loaded,
+    /// otherwise the page around it replaces what is loaded, in this order.
+    private func viewReply(postId: Int64) async {
+        if posts.contains(where: { $0.id == postId }) {
+            highlightedPostId = postId
+            scrollAnchorTop = true
+            scrollToPostId = postId
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                if highlightedPostId == postId {
+                    withAnimation(OolongMotion.fadeOut) { highlightedPostId = nil }
+                }
+            }
+            return
+        }
+        await anchorLoad(postId: postId, sort: sortType)
+    }
+
+    private func runToastAction(_ action: ToastAction) async {
+        switch action {
+        case .resume(let postId, let seeLz):
+            await resume(postId: postId, seeLz: seeLz)
+        case .viewReply(let postId):
+            await viewReply(postId: postId)
         }
     }
 
@@ -758,18 +1063,39 @@ struct ThreadDetailView: View {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         if hasMore {
-            await jumpToPage(totalPages)
+            await performLoad(replacing: false, page: totalPages, anchorId: nil, refresh: true)
             if hasMore { await loadMore() }
         } else {
             page = max(0, totalPages - 1)
             hasMore = true
-            await loadMore(refresh: true)
+            await performLoad(replacing: false, page: totalPages, anchorId: nil, refresh: true)
             if hasMore { await loadMore() }
         }
     }
 
-    private func loadMore(refresh: Bool = false) async {
-        guard !isLoading, hasMore else { return }
+    private func loadMore() async {
+        guard hasMore else { return }
+        // 倒序， older replies go on from the oldest loaded, as new ones move
+        // the numbered pages along: anchored at that floor (pn=0, pid), not
+        // the next page number. A saved copy's floors are all here already,
+        // cut into pages, so it pages by number either way.
+        if sortType == 1, !offline, page >= 1, let last = floors.last {
+            await performLoad(replacing: false, page: 0, anchorId: last.id, refresh: false)
+        } else {
+            await performLoad(replacing: false, page: page + 1, anchorId: nil, refresh: false)
+        }
+    }
+
+    /// One page of the thread, appended or in place of what is loaded. The
+    /// page is asked by number, or anchored at a floor (page 0, anchorId
+    /// set). `sortOverride`/`seeLzOverride` ask in an order or scope the
+    /// state has not caught up with yet, as resuming does.
+    private func performLoad(
+        replacing: Bool, page requestedPage: Int, anchorId: Int64?,
+        refresh: Bool, sortOverride: Int? = nil, seeLzOverride: Bool? = nil
+    ) async {
+        guard !isLoading else { return }
+        if !replacing, !hasMore { return }
         isLoading = true
         errorMessage = nil
         let generation = loadGate.generation
@@ -779,16 +1105,18 @@ struct ThreadDetailView: View {
                 Task { await reload() }
             }
         }
+        let sort = sortOverride ?? sortType
+        let seeLz = seeLzOverride ?? onlyAuthor
         do {
-            let next = page + 1
             // Offline reads the saved pages, re-cut into pages of 15; online
             // asks the server. The rest — appending, the like marks, the
             // paging — is the same either way.
             let result: ThreadPage
             if offline {
-                // 热门 is the server's own ranking and cannot be redone offline.
-                let sort = sortType == 2 ? 0 : sortType
-                guard let archived = ArchivedThread.page(threadId: current.id, page: next, sortType: sort, onlyAuthor: onlyAuthor) else {
+                // 推荐 is the server's own ranking and cannot be redone offline.
+                let offlineSort = sort == 2 ? 0 : sort
+                guard anchorId == nil,
+                      let archived = ArchivedThread.page(threadId: current.id, page: requestedPage, sortType: offlineSort, onlyAuthor: seeLz) else {
                     throw OfflineSaveError.archiveMissing
                 }
                 result = archived
@@ -796,35 +1124,49 @@ struct ThreadDetailView: View {
                 result = try await OolongAPI.shared.threadPage(
                     threadId: current.id,
                     forumId: forumId,
-                    page: next,
-                    seeLz: onlyAuthor,
-                    sortType: sortType,
-                    refresh: refresh
+                    page: requestedPage,
+                    seeLz: seeLz,
+                    sortType: sort,
+                    refresh: refresh,
+                    postId: anchorId ?? 0
                 )
             }
             // The sort/scope changed while this page loaded: it belongs to
             // the old selection, so drop it — the pending reload refetches.
             guard loadGate.isCurrent(generation) else { return }
             if let thread = result.thread, thread.id != 0 { threadInfo = thread }
+            if let op = result.posts.first(where: { $0.floor == 1 }) { firstPost = op }
             totalPages = max(1, result.page.totalPage)
-            let fresh = result.posts.filter { post in !posts.contains { $0.id == post.id } }
-            withAnimation(OolongMotion.settle) { posts.append(contentsOf: fresh) }
+            if replacing {
+                expanded = [:]
+                visiblePostIds = []
+                withAnimation(OolongMotion.settle) { posts = result.posts }
+            } else {
+                let fresh = result.posts.filter { post in !posts.contains { $0.id == post.id } }
+                withAnimation(OolongMotion.settle) { posts.append(contentsOf: fresh) }
+            }
             // The server says which floors this account already liked, so the mark survives a
             // relaunch instead of starting blank every time. The replies under a floor
             // carry the same mark.
-            for post in fresh {
+            for post in result.posts {
                 if post.hasAgree { agreedPosts.insert(post.id) }
                 for sub in post.subPosts where sub.hasAgree { agreedPosts.insert(sub.id) }
             }
-            page = next
-            if next == 1, !offline { ThreadHistory.record(thread: current, forumName: forumName) }
-            hasMore = result.page.hasMore && !fresh.isEmpty
+            // An anchored page says which numbered page it is; when it
+            // doesn't, the page already known stands, so paging on by
+            // number (正序） or by anchor （倒序） still goes forward.
+            page = result.page.currentPage > 0 ? result.page.currentPage : max(page, requestedPage)
+            if requestedPage == 1, anchorId == nil, !offline {
+                ThreadHistory.record(thread: current, forumName: forumName)
+            }
+            hasMore = result.page.hasMore && !result.posts.isEmpty
         } catch {
             // A stale load's failure is not this selection's error either.
             guard loadGate.isCurrent(generation) else { return }
             // The network failed and this thread is saved: fall back to the saved
-            // copy instead of an error page.
-            if !offline, OfflineStore.shared.record(for: current.id) != nil {
+            // copy instead of an error page. An anchored page has no saved
+            // counterpart to fall back to.
+            if !offline, anchorId == nil, OfflineStore.shared.record(for: current.id) != nil {
                 isLoading = false
                 offline = true
                 if sortType == 2 { sortType = 0 }
@@ -834,7 +1176,7 @@ struct ThreadDetailView: View {
                 hasMore = true
                 errorMessage = nil
                 showToast("网络不可用，正在看离线版本")
-                await loadMore(refresh: refresh)
+                await performLoad(replacing: replacing, page: requestedPage, anchorId: nil, refresh: refresh)
                 return
             }
             errorMessage = error.localizedDescription
@@ -842,11 +1184,12 @@ struct ThreadDetailView: View {
         }
     }
 
-    /// Shows a short note above the list, then clears it, so it never sits there.
+    /// Shows a short note over the list, then clears it, so it never sits there.
     /// Four seconds, not two: a two-second note can vanish before a VoiceOver user
     /// finishes hearing it. While VoiceOver is running the note stays until the
     /// next one or a navigation, so it can always be re-read.
     private func showToast(_ text: String) {
+        buttonToast = nil
         withAnimation(OolongMotion.settle) { toast = text }
         guard !voiceOverEnabled else { return }
         Task {
@@ -854,6 +1197,25 @@ struct ThreadDetailView: View {
             if toast == text { withAnimation(OolongMotion.fadeOut) { toast = nil } }
         }
     }
+
+    /// Shows a note with a button, cleared by its own token after six
+    /// seconds — long enough to read and reach the button — so a newer
+    /// note is never cleared by an older one's timer.
+    private func showButtonToast(_ text: String, button: String, action: ToastAction) {
+        let token = UUID()
+        toast = nil
+        withAnimation(OolongMotion.settle) {
+            buttonToast = ButtonToast(token: token, text: text, button: button, action: action)
+        }
+        guard !voiceOverEnabled else { return }
+        Task {
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if buttonToast?.token == token {
+                withAnimation(OolongMotion.fadeOut) { buttonToast = nil }
+            }
+        }
+    }
+
 
     /// Anything that writes to the server is off while reading a saved copy.
     private func offlineBlocked() -> Bool {
@@ -1037,7 +1399,7 @@ struct ThreadDetailView: View {
         do {
             try await FormAPI.shared.deletePost(threadId: current.id, postId: post.id, forumId: forumId)
             withAnimation(OolongMotion.dismiss) { posts.removeAll { $0.id == post.id } }
-            withAnimation(OolongMotion.settle) { toast = "已删除" }
+            showToast("已删除")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1047,7 +1409,7 @@ struct ThreadDetailView: View {
     private func deleteThread() async {
         do {
             try await FormAPI.shared.deleteThread(threadId: current.id, forumId: forumId)
-            withAnimation(OolongMotion.settle) { toast = "已删除主题" }
+            showToast("已删除主题")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1057,6 +1419,7 @@ struct ThreadDetailView: View {
 /// One post: who, what floor, the text and pictures, the replies shown under it, and its actions.
 struct PostCell: View {
     let post: PostModel
+    let threadId: Int64
     /// Every post id this account has liked, floors and replies alike, keyed by post id.
     let agreedPosts: Set<Int64>
     let isOriginalPoster: Bool
@@ -1074,6 +1437,8 @@ struct PostCell: View {
     let onOpenSubImage: ([RichContent], Int) -> Void
     let onOpenVideo: (TiebaVideo) -> Void
     let showMedia: Bool
+    var onOpenMember: (TiebaUser) -> Void = { _ in }
+    var onToast: (String) -> Void = { _ in }
 
     // Observes the theme: the accent tokens read SettingsStore, and a row
     // that does not observe it keeps the old accent after a theme switch
@@ -1104,6 +1469,20 @@ struct PostCell: View {
             return SettingsStore.shared.subPostsCollapsed || post.subPosts.isEmpty
         }
         return expandedSubPosts == nil && SettingsStore.shared.subPostsCollapsed
+    }
+
+    private func saveAllPictures(_ images: [RichContent]) {
+        let urls = images.filter { $0.type != 20 }.compactMap { $0.fullImageURL }
+        guard urls.count > 1 else { return }
+        onToast("正在保存 \(urls.count) 张图片")
+        Task {
+            do {
+                let saved = try await PhotoSaver.saveAllPictures(urls: urls)
+                onToast(saved == urls.count ? "已保存 \(saved) 张图片" : "已保存 \(saved)/\(urls.count) 张图片")
+            } catch {
+                onToast(error.localizedDescription)
+            }
+        }
     }
 
     /// 经典样式 preview replies: the ones the floor brought with it, shown as
@@ -1145,8 +1524,12 @@ struct PostCell: View {
                         Text(post.author?.displayName ?? "匿名")
                             .font(.system(size: 15, weight: .semibold))
                             .lineLimit(1)
-                        if let level = post.author?.level, level > 0 {
-                            TagBadge(text: "Lv.\(level)", tint: OolongTheme.emphasis)
+                        if let author = post.author, author.level > 0 {
+                            Button { onOpenMember(author) } label: {
+                                TagBadge(text: "Lv.\(author.level)", tint: OolongTheme.emphasis)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("查看本吧等级")
                         }
                         if isOriginalPoster {
                             TagBadge(text: "楼主", tint: OolongTheme.emphasis)
@@ -1159,14 +1542,22 @@ struct PostCell: View {
             EmoticonText(contents: post.contents)
                 .contextMenu {
                     Button {
-                        UIPasteboard.general.string = post.text
+                        UIPasteboard.general.string = post.copiedText
                     } label: {
                         Label("复制文字", systemImage: "doc.on.doc")
                     }
-                    Button {
-                        UIPasteboard.general.string = "https://tieba.baidu.com/p/\(post.threadId)/p/\(post.id)"
-                    } label: {
-                        Label("复制楼层链接", systemImage: "link")
+                    // The first floor's link is the thread's, in the thread's own menu.
+                    if post.floor > 1 {
+                        Button {
+                            UIPasteboard.general.string = postUrl(threadId: threadId, postId: post.id)
+                        } label: {
+                            Label("复制链接", systemImage: "link")
+                        }
+                    }
+                    if post.images.filter({ $0.type != 20 }).count > 1 {
+                        Button { saveAllPictures(post.images) } label: {
+                            Label("保存全部图片", systemImage: "square.and.arrow.down.on.square")
+                        }
                     }
                 }
 
@@ -1246,22 +1637,57 @@ struct PostCell: View {
                         Button {
                             onOpenSubPost(sub)
                         } label: {
-                            HStack(alignment: .top, spacing: 4) {
-                                Text(sub.author?.displayName ?? "匿名")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(OolongTheme.secondaryText)
-                                    .lineLimit(1)
-                                EmoticonText(contents: sub.contents, font: .system(size: 15), selectable: false)
-                                    .lineLimit(3)
-                                Text(sub.createdDate.relativeDescription)
-                                    .font(.caption2)
-                                    .foregroundStyle(OolongTheme.secondaryText)
-                                    .lineLimit(1)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(alignment: .top, spacing: 4) {
+                                    Text(sub.author?.displayName ?? "匿名")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(OolongTheme.secondaryText)
+                                        .lineLimit(1)
+                                    EmoticonText(contents: sub.contents, font: .system(size: 15), selectable: false)
+                                        .lineLimit(2)
+                                    Text(sub.createdDate.relativeDescription)
+                                        .font(.caption2)
+                                        .foregroundStyle(OolongTheme.secondaryText)
+                                        .lineLimit(1)
+                                }
+                                if !sub.images.isEmpty {
+                                    HStack(spacing: 3) {
+                                        ForEach(Array(sub.images.prefix(3))) { image in
+                                            if let url = image.imageURL {
+                                                PhotoImage(url: url)
+                                                    .frame(width: 20, height: 20)
+                                                    .clipped()
+                                                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                                            }
+                                        }
+                                        Text(sub.images.count == 1 ? "图片" : "\(sub.images.count) 张图片")
+                                            .font(.system(size: 15))
+                                            .foregroundStyle(OolongTheme.accentText)
+                                    }
+                                    .onTapGesture { onOpenSubImage(sub.images, 0) }
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(PressButtonStyle(scale: 0.99))
+                        .contextMenu {
+                            Button {
+                                UIPasteboard.general.string = sub.copiedText
+                            } label: {
+                                Label("复制文字", systemImage: "doc.on.doc")
+                            }
+                            Button {
+                                UIPasteboard.general.string = postUrl(threadId: threadId, postId: post.id, subPostId: sub.id)
+                            } label: {
+                                Label("复制链接", systemImage: "link")
+                            }
+                            if sub.images.filter({ $0.type != 20 }).count > 1 {
+                                Button { saveAllPictures(sub.images) } label: {
+                                    Label("保存全部图片", systemImage: "square.and.arrow.down.on.square")
+                                }
+                            }
+                        }
                     }
                     if post.subPostNumber > classicPreviews.count {
                         Button(action: onExpand) {
@@ -1310,9 +1736,13 @@ struct PostCell: View {
                         ForEach(subPosts) { sub in
                             SubReplyRow(
                                 sub: sub,
+                                threadId: threadId,
+                                postId: post.id,
                                 isAgreed: agreedPosts.contains(sub.id),
                                 onAgree: { onAgreeSub(sub) },
-                                onOpenImage: onOpenSubImage
+                                onOpenImage: onOpenSubImage,
+                                onOpenMember: onOpenMember,
+                                onToast: onToast
                             )
                         }
                         if post.subPostNumber > subPosts.count {
@@ -1342,9 +1772,13 @@ struct PostCell: View {
 /// the start of the body, the time and IP below, and the like at the right.
 struct SubReplyRow: View {
     let sub: SubPostModel
+    let threadId: Int64
+    let postId: Int64
     let isAgreed: Bool
     let onAgree: () -> Void
     let onOpenImage: ([RichContent], Int) -> Void
+    var onOpenMember: (TiebaUser) -> Void = { _ in }
+    var onToast: (String) -> Void = { _ in }
 
     @State private var expanded = false
 
@@ -1373,8 +1807,43 @@ struct SubReplyRow: View {
                     Text(sub.author?.displayName ?? "匿名")
                         .font(.system(size: 15, weight: .semibold))
                         .lineLimit(1)
+                    if let author = sub.author, author.level > 0 {
+                        Button { onOpenMember(author) } label: {
+                            TagBadge(text: "Lv.\(author.level)", tint: OolongTheme.emphasis)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("查看本吧等级")
+                    }
                     EmoticonText(contents: sub.contents, font: .system(size: 15))
                         .lineLimit(expanded ? nil : 4)
+                        .contextMenu {
+                            Button {
+                                UIPasteboard.general.string = sub.copiedText
+                            } label: {
+                                Label("复制文字", systemImage: "doc.on.doc")
+                            }
+                            Button {
+                                UIPasteboard.general.string = postUrl(threadId: threadId, postId: postId, subPostId: sub.id)
+                            } label: {
+                                Label("复制链接", systemImage: "link")
+                            }
+                            if sub.images.filter({ $0.type != 20 }).count > 1 {
+                                Button {
+                                    let urls = sub.images.filter { $0.type != 20 }.compactMap { $0.fullImageURL }
+                                    onToast("正在保存 \(urls.count) 张图片")
+                                    Task {
+                                        do {
+                                            let saved = try await PhotoSaver.saveAllPictures(urls: urls)
+                                            onToast(saved == urls.count ? "已保存 \(saved) 张图片" : "已保存 \(saved)/\(urls.count) 张图片")
+                                        } catch {
+                                            onToast(error.localizedDescription)
+                                        }
+                                    }
+                                } label: {
+                                    Label("保存全部图片", systemImage: "square.and.arrow.down.on.square")
+                                }
+                            }
+                        }
                 }
                 if sub.text.count > 100 {
                     Button(expanded ? "收起" : "展开") { withAnimation(OolongMotion.settle) { expanded.toggle() } }
@@ -1386,14 +1855,26 @@ struct SubReplyRow: View {
                 // text "[图片]"; its pictures are thumbnails here instead,
                 // opening the same viewer as the post's own pictures.
                 if !sub.images.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(sub.images) { image in
-                            ContentImageView(
-                                content: image,
-                                siblings: sub.images,
-                                fullWidth: true,
-                                onOpen: { index in onOpenImage(sub.images, index) }
-                            )
+                    HStack(spacing: 6) {
+                        ForEach(Array(sub.images.prefix(3).enumerated()), id: \.element.id) { index, image in
+                            Button { onOpenImage(sub.images, index) } label: {
+                                ZStack {
+                                    if let url = image.imageURL {
+                                        PhotoImage(url: url)
+                                            .frame(width: 72, height: 72)
+                                            .clipped()
+                                    }
+                                    if index == 2, sub.images.count > 3 {
+                                        Color.black.opacity(0.45)
+                                        Text("+\(sub.images.count - 3)")
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                    }
+                                }
+                                .frame(width: 72, height: 72)
+                                .clipShape(RoundedRectangle(cornerRadius: OolongTheme.smallRadius, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }

@@ -113,7 +113,17 @@ struct EmoticonText: View {
 
     private var composed: Text {
         var out = Text("")
-        for content in contents {
+        for content in Self.wordsAround(contents) {
+            // A link run opens from its own words only.
+            if content.type == 1, !content.link.isEmpty,
+               let url = URL(string: realAddress(content.link)),
+               url.scheme == "http" || url.scheme == "https" {
+                var attributed = AttributedString(content.text.bidiIsolated)
+                attributed.link = url
+                attributed.underlineStyle = .single
+                out = out + Text(attributed).foregroundColor(OolongTheme.accentText)
+                continue
+            }
             for segment in Self.segments(of: content) {
                 switch segment {
                 case .text(let text):
@@ -126,6 +136,34 @@ struct EmoticonText: View {
                     }
                 }
             }
+        }
+        return out
+    }
+
+    /// Whitespace around a picture run is folded away: the picture is shown
+    /// below the text, so the blank lines it sat between must not stay.
+    static func wordsAround(_ contents: [RichContent]) -> [RichContent] {
+        var out: [RichContent] = []
+        var trimLeading = false
+        for content in contents {
+            if content.isImage && content.type != 2 {
+                if var last = out.last, !last.text.isEmpty {
+                    let trimmed = String(last.text.reversed().drop(while: { $0.isWhitespace }).reversed())
+                    last = RichContent(type: last.type, text: trimmed, link: last.link, src: last.src, bigSrc: last.bigSrc, width: last.width, height: last.height, cdnSrc: last.cdnSrc, bigCdnSrc: last.bigCdnSrc, originSrc: last.originSrc, isLongPic: last.isLongPic)
+                    out[out.count - 1] = last
+                }
+                trimLeading = true
+                out.append(content)
+                continue
+            }
+            if trimLeading, !content.text.isEmpty {
+                let trimmed = String(content.text.drop(while: { $0.isWhitespace }))
+                out.append(RichContent(type: content.type, text: trimmed, link: content.link, src: content.src, bigSrc: content.bigSrc, width: content.width, height: content.height, cdnSrc: content.cdnSrc, bigCdnSrc: content.bigCdnSrc, originSrc: content.originSrc, isLongPic: content.isLongPic))
+                trimLeading = false
+                continue
+            }
+            trimLeading = false
+            out.append(content)
         }
         return out
     }

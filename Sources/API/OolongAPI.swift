@@ -126,7 +126,7 @@ final class OolongAPI {
         data.int32(89, 0)
         data.int32(90, 0)
         data.int32(91, 0)
-        data.int32(92, page <= 1 ? 1 : 0)
+        data.int32(92, 0)
         request.message(1, data.data)
 
         let bytes = try await client.postProtobuf(.proto, path: "c/f/frs/page?cmd=301001&format=protobuf", message: request.data, fields: params.stokenField())
@@ -151,7 +151,9 @@ final class OolongAPI {
 
     /// c/f/pb/page?cmd=302001&format=protobuf — a thread's posts.
     ///
-    /// @param sortType 0 oldest first, 1 newest first, 2 hottest first
+    /// @param sortType 0 oldest first, 1 newest first, 2 recommended first
+    /// @param postId the floor the page is anchored at (pid, with page 0), or
+    ///   0 to page by number; `back` asks for the floors before it instead
     func threadPage(
         threadId: Int64,
         forumId: Int64,
@@ -159,18 +161,22 @@ final class OolongAPI {
         seeLz: Bool = false,
         sortType: Int = 0,
         lastPostId: Int64 = 0,
-        refresh: Bool = false
+        refresh: Bool = false,
+        postId: Int64 = 0,
+        back: Bool = false
     ) async throws -> ThreadPage {
         let cacheKey = CacheKey.posts(thread: threadId, page: page, sort: sortType, onlyAuthor: seeLz,
                                       account: accountTag)
-        if !refresh, let cached = CacheStore.shared.loadFresh(cacheKey) {
-            let page = PbDecode.threadPage([UInt8](cached))
+        // An anchored page is not the numbered page the cache key names, so it
+        // neither reads nor writes the page cache.
+        if postId == 0, !refresh, let cached = CacheStore.shared.loadFresh(cacheKey) {
+            let page = PbDecode.threadPage([UInt8](cached), sortType: sortType)
             if !page.posts.isEmpty { return page }
         }
 
-        let bytes = try await client.postProtobuf(.proto, path: "c/f/pb/page?cmd=302001&format=protobuf", message: threadPageMessage(threadId: threadId, forumId: forumId, page: page, seeLz: seeLz, sortType: sortType, lastPostId: lastPostId), fields: params.stokenField())
-        let page = PbDecode.threadPage(bytes)
-        if !page.posts.isEmpty {
+        let bytes = try await client.postProtobuf(.proto, path: "c/f/pb/page?cmd=302001&format=protobuf", message: threadPageMessage(threadId: threadId, forumId: forumId, page: page, seeLz: seeLz, sortType: sortType, lastPostId: lastPostId, postId: postId, back: back), fields: params.stokenField())
+        let page = PbDecode.threadPage(bytes, sortType: sortType)
+        if postId == 0, !page.posts.isEmpty {
             CacheStore.shared.store(Data(bytes), for: cacheKey)
         }
         return page
@@ -186,7 +192,7 @@ final class OolongAPI {
         sortType: Int = 0
     ) async throws -> (bytes: Data, page: ThreadPage) {
         let bytes = try await client.postProtobuf(.proto, path: "c/f/pb/page?cmd=302001&format=protobuf", message: threadPageMessage(threadId: threadId, forumId: forumId, page: page, seeLz: seeLz, sortType: sortType, lastPostId: 0), fields: params.stokenField())
-        return (Data(bytes), PbDecode.threadPage(bytes))
+        return (Data(bytes), PbDecode.threadPage(bytes, sortType: sortType))
     }
 
     /// The protobuf request for one thread page, shared by threadPage and
@@ -197,18 +203,20 @@ final class OolongAPI {
         page: Int,
         seeLz: Bool,
         sortType: Int,
-        lastPostId: Int64
+        lastPostId: Int64,
+        postId: Int64 = 0,
+        back: Bool = false
     ) -> [UInt8] {
         let device = params.deviceIdentity
         var request = ProtoWriter()
         var data = ProtoWriter()
         data.int32(1, 0)
         data.int32(2, 0)
-        data.int32(3, 0)
+        data.int32(3, back ? 1 : 0)
         data.int64(4, threadId)
         data.int32(5, seeLz ? 1 : 0)
         data.int32(6, Int32(sortType))
-        data.int64(7, 0)
+        data.int64(7, postId)
         data.int32(8, 1)
         data.int32(9, 4)
         data.int32(10, 0)
@@ -455,6 +463,7 @@ final class OolongAPI {
         saveOrigin: Bool,
         watermark: Int,
         forumName: String,
+        preferBigPic: Bool = false,
         bytes: [UInt8]
     ) async throws -> (picId: String, url: String, width: Int, height: Int) {
         var fields: [(String, String)] = [
@@ -468,7 +477,9 @@ final class OolongAPI {
             ("height", String(height)),
             ("groupId", "1"),
             ("saveOrigin", saveOrigin ? "1" : "0"),
-            ("pic_water_type", String(watermark)),
+            // None is said outright as 3: left as 0, the server puts
+            // the user's name on the picture anyway.
+            ("pic_water_type", watermark == 0 ? "3" : String(watermark)),
         ]
         if watermark == 1, let name = params.session?.userName { fields.append(("user_name", name)) }
         if watermark == 2, !forumName.isEmpty { fields.append(("forum_name", forumName)) }
@@ -480,7 +491,7 @@ final class OolongAPI {
         let object = JSONBody.object(data)
         let info = object["info"] as? [String: Any] ?? [:]
         let picInfo = object["picInfo"] as? [String: Any] ?? [:]
-        let origin = picInfo["originPic"] as? [String: Any] ?? info
+        let origin = (preferBigPic ? picInfo["bigPic"] as? [String: Any] : nil) ?? picInfo["originPic"] as? [String: Any] ?? info
         let picId = JSONBody.string(object["picId"]).isEmpty
             ? JSONBody.string(info["pic_id"] ?? object["pic_id"])
             : JSONBody.string(object["picId"])

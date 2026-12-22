@@ -950,6 +950,11 @@ struct BrowseSettingsView: View {
             Section {
                 Toggle("吧列表单列显示", isOn: listSingle)
                 Toggle("显示最近浏览的吧", isOn: $settings.homePageShowHistoryForum)
+                Picker("启动时打开", selection: $settings.startTab) {
+                    Text("首页").tag("home")
+                    Text("动态").tag("explore")
+                    Text("消息").tag("notification")
+                }
                 Toggle("隐藏「动态」入口", isOn: $settings.hideExplore)
                 Toggle("切换页面时自动刷新", isOn: $settings.feedAutoRefresh)
                 Toggle("滑动切换标签页", isOn: $settings.swipeSwitchesTab)
@@ -972,7 +977,11 @@ struct BrowseSettingsView: View {
                     Text("热门").tag("hot")
                     Text("最早").tag("earliest")
                 }
-                Toggle("打开时倒序浏览", isOn: $settings.threadDescSort)
+                Picker("楼层排序", selection: $settings.threadSort) {
+                    Text("推荐").tag(2)
+                    Text("正序").tag(0)
+                    Text("倒序").tag(1)
+                }
             } header: {
                 Text("帖子")
             }

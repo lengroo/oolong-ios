@@ -590,3 +590,29 @@ struct FeedResult {
         hasMore = JSONBody.bool(object["has_more"])
     }
 }
+
+/// c/f/forum/getUserForumLevelInfo: data.user_forum_info, how a user stands
+/// in one forum. Nil when the answer carries no member (upstream's
+/// checkNotNull), so the sheet can say it could not load instead of
+/// showing zeroes as if they were the standing.
+struct ForumMemberResult {
+    let member: ForumMember?
+
+    init(json data: Data) {
+        let object = JSONBody.object(data)
+        let info = (object["data"] as? [String: Any])?["user_forum_info"] as? [String: Any]
+        guard let info else {
+            member = nil
+            return
+        }
+        member = ForumMember(
+            level: JSONBody.int(info["level_id"]),
+            levelName: JSONBody.string(info["level_name"]),
+            score: JSONBody.int(info["cur_score"]),
+            levelUpScore: JSONBody.int(info["levelup_score"]),
+            followedDays: JSONBody.int(info["is_follow"]) == 1 ? JSONBody.int(info["follow_days"]) : nil,
+            signedDays: JSONBody.int(info["sign_days"]),
+            threadCount: JSONBody.int(info["thread_num"])
+        )
+    }
+}

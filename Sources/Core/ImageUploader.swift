@@ -7,6 +7,14 @@ import UIKit
 enum ImageUploader {
     private static let chunkSize = 512_000
 
+    /// An uploaded picture: its id, where it is, and its size in pixels.
+    struct UploadedPicture {
+        var picId: String
+        var url: String
+        var width: Int
+        var height: Int
+    }
+
     /// Uploads one picture and returns the token that embeds it in a post.
     ///
     /// @param original keeps the picture as it is instead of shrinking it first
@@ -15,6 +23,35 @@ enum ImageUploader {
         forumName: String,
         original: Bool = false
     ) async throws -> String {
+        let uploaded = try await uploadPicture(
+            image: image, forumName: forumName,
+            watermark: SettingsStore.shared.picWatermarkType, original: original
+        )
+        // #(pic,id,width,height) is how the app embeds a picture in a post's text.
+        return "#(pic,\(uploaded.picId),\(uploaded.width),\(uploaded.height))"
+    }
+
+    /// Uploads a private message's picture: no watermark, no forum.
+    static func uploadPrivateMessagePicture(data: Data) async throws -> UploadedPicture {
+        guard let image = UIImage(data: data) else {
+            throw TiebaClientError.unreadable("图片读取失败")
+        }
+        let uploaded = try await uploadPicture(
+            image: image, forumName: "", watermark: 0, original: false, preferBigPic: true
+        )
+        guard !uploaded.url.isEmpty else {
+            throw TiebaClientError.unreadable("服务器没有返回图片地址")
+        }
+        return uploaded
+    }
+
+    private static func uploadPicture(
+        image: UIImage,
+        forumName: String,
+        watermark: Int,
+        original: Bool,
+        preferBigPic: Bool = false
+    ) async throws -> UploadedPicture {
         let prepared = original ? image : shrink(image)
         guard let bytes = prepared.jpegData(compressionQuality: original ? 1.0 : 0.86) else {
             throw TiebaClientError.unreadable("图片读取失败")
@@ -42,8 +79,9 @@ enum ImageUploader {
                 width: width,
                 height: height,
                 saveOrigin: original,
-                watermark: SettingsStore.shared.picWatermarkType,
+                watermark: watermark,
                 forumName: forumName,
+                preferBigPic: preferBigPic,
                 bytes: chunk
             )
             if isFinish {
@@ -51,10 +89,9 @@ enum ImageUploader {
                 if lastPicId.isEmpty {
                     throw TiebaClientError.unreadable("服务器没有返回图片编号")
                 }
-                // #(pic,id,width,height) is how the app embeds a picture in a post's text.
                 let w = result.width > 0 ? result.width : width
                 let h = result.height > 0 ? result.height : height
-                return "#(pic,\(lastPicId),\(w),\(h))"
+                return UploadedPicture(picId: lastPicId, url: result.url, width: w, height: h)
             }
         }
         throw TiebaClientError.unreadable("图片没有上传完整")

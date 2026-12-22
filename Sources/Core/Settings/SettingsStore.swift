@@ -69,6 +69,13 @@ final class SettingsStore: ObservableObject {
         set { set(newValue, Keys.hideExplore) }
     }
 
+    /// The main tab the app starts on, by upstream's id: "home", "explore"
+    /// or "notification". Explore chosen and then hidden opens on home.
+    var startTab: String {
+        get { defaults.string(forKey: Keys.startTab) ?? "home" }
+        set { set(newValue, Keys.startTab) }
+    }
+
     var subPostsCollapsed: Bool {
         get { flag(Keys.subPostsCollapsed, false) }
         set { set(newValue, Keys.subPostsCollapsed) }
@@ -298,11 +305,19 @@ final class SettingsStore: ObservableObject {
         set { set(newValue, Keys.collectThreadDescSort) }
     }
 
-    /// A thread opens newest floors first, unless it is opened in an order
-    /// of its own (upstream thread_desc_sort, default off).
-    var threadDescSort: Bool {
-        get { flag(Keys.threadDescSort, false) }
-        set { set(newValue, Keys.threadDescSort) }
+    /// The order a thread's replies open in, unless it is opened in an order
+    /// of its own: 2 推荐 (the server's pick), 0 正序, 1 倒序 (upstream
+    /// thread_sort, default 0). The old 打开时倒序浏览 switch
+    /// (thread_desc_sort) migrates: on, with no thread_sort saved yet, reads
+    /// as 倒序 until the picker writes thread_sort itself.
+    var threadSort: Int {
+        get {
+            if let saved = defaults.object(forKey: Keys.threadSort) as? Int {
+                return (0...2).contains(saved) ? saved : 0
+            }
+            return flag(Keys.threadDescSort, false) ? 1 : 0
+        }
+        set { set(newValue, Keys.threadSort) }
     }
 
     /// The pinned section of a forum starts as one collapsed row.
@@ -443,6 +458,7 @@ final class SettingsStore: ObservableObject {
         static let hideMedia = "hideMedia"
         static let hideReply = "hideReply"
         static let hideExplore = "hideExplore"
+        static let startTab = "startTab"
         static let defaultSortType = "default_sort_type"
         static let subPostsCollapsed = "subPostsCollapsed"
         static let imageLoadType = "image_load_type"
@@ -477,6 +493,7 @@ final class SettingsStore: ObservableObject {
         static let collectThreadSeeLz = "collect_thread_see_lz"
         static let collectThreadDescSort = "collect_thread_desc_sort"
         static let threadDescSort = "thread_desc_sort"
+        static let threadSort = "thread_sort"
         static let forumTopsFolded = "forum_tops_folded"
         static let forumFabFunction = "forumFabFunction"
         static let clipboardLinks = "clipboard_links"

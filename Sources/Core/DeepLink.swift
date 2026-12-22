@@ -6,9 +6,15 @@ import SwiftUI
 /// The Android app answers the same two shapes: a thread by tid or by the /p/<tid> path, and a
 /// forum by name or by the /f?kw=<name> query.
 enum DeepLink: Equatable {
-    case thread(tid: Int64, postId: Int64?)
+    /// A thread, at the floor `postId` when the link names one, and at the
+    /// reply `subPostId` inside that floor when it names that too.
+    case thread(tid: Int64, postId: Int64?, subPostId: Int64?)
     case forum(name: String)
     case user(uid: Int64)
+
+    /// Tieba's hosts, matched whole: a look-alike such as
+    /// tieba.baidu.com.example.com, or faketieba.baidu.com, is not Tieba's.
+    static let tiebaHosts: Set<String> = ["tieba.baidu.com", "wapp.baidu.com", "tiebac.baidu.com"]
 
     /// Parses a URL, or nothing when it isn't a link the app knows.
     static func parse(_ url: URL) -> DeepLink? {
@@ -24,7 +30,7 @@ enum DeepLink: Equatable {
             switch head {
             case "thread", "p":
                 guard let tid = Int64(value) else { return nil }
-                return .thread(tid: tid, postId: nil)
+                return .thread(tid: tid, postId: nil, subPostId: nil)
             case "forum", "f":
                 return .forum(name: value)
             case "user", "u", "home":
@@ -35,8 +41,8 @@ enum DeepLink: Equatable {
             }
         }
 
-        // https://tieba.baidu.com/p/123?pn=1  /f?kw=孙笑川  /home/main?un=名字
-        guard let host, host.hasSuffix("tieba.baidu.com") else { return nil }
+        // https://tieba.baidu.com/p/123?pid=456&cid=789#789  /f?kw=孙笑川  /home/main?un=名字
+        guard let host, tiebaHosts.contains(host) else { return nil }
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let query = Dictionary(
             (components?.queryItems ?? []).map { ($0.name, $0.value ?? "") },
@@ -44,10 +50,20 @@ enum DeepLink: Equatable {
         )
         let path = url.path
 
-        if let range = path.range(of: #"/p/(\d+)"#, options: .regularExpression) {
-            let digits = path[range].dropFirst(3)
-            guard let tid = Int64(digits) else { return nil }
-            return .thread(tid: tid, postId: nil)
+        if path.hasPrefix("/p/") {
+            let digits = path.dropFirst(3).drop(while: { $0 == "/" })
+            let trimmed = digits.hasSuffix("/") ? digits.dropLast() : digits[...]
+            guard !trimmed.isEmpty, trimmed.allSatisfy({ $0.isNumber }),
+                  let tid = Int64(trimmed) else { return nil }
+            // The floor (pid) or the reply in it (cid) the address names; a
+            // cid without a pid names nothing the thread can open at.
+            func id(_ name: String) -> Int64? {
+                query[name].flatMap { Int64($0) }.flatMap { $0 > 0 ? $0 : nil }
+            }
+            guard let postId = id("pid") else {
+                return .thread(tid: tid, postId: nil, subPostId: nil)
+            }
+            return .thread(tid: tid, postId: postId, subPostId: id("cid"))
         }
         if path.hasPrefix("/f") {
             if let name = query["kw"], !name.isEmpty { return .forum(name: name) }
@@ -59,7 +75,7 @@ enum DeepLink: Equatable {
             return nil
         }
         if let tid = query["tid"].flatMap({ Int64($0) }) {
-            return .thread(tid: tid, postId: nil)
+            return .thread(tid: tid, postId: nil, subPostId: nil)
         }
         return nil
     }
@@ -91,6 +107,10 @@ final class Router: ObservableObject {
     /// The forum the 逛吧 tab should open, and the thread it should push after it.
     @Published var forumToOpen: String?
     @Published var threadToOpen: Int64?
+    /// The floor, and the reply inside it, the thread above should open at,
+    /// when the link named them.
+    @Published var threadPostToOpen: Int64?
+    @Published var threadSubPostToOpen: Int64?
     /// The uid whose profile is open, for the avatar hero (upstream's pageHero):
     /// the row avatar with this uid drops its shared-geometry effect and fades
     /// out, so the same avatar in the profile header flies in from the row
@@ -105,8 +125,12 @@ final class Router: ObservableObject {
         case .forum(let name):
             forumToOpen = name
             threadToOpen = nil
+            threadPostToOpen = nil
+            threadSubPostToOpen = nil
             selectedTab = 0
-        case .thread(let tid, _):
+        case .thread(let tid, let postId, let subPostId):
+            threadPostToOpen = postId
+            threadSubPostToOpen = subPostId
             threadToOpen = tid
             selectedTab = 0
         case .user:

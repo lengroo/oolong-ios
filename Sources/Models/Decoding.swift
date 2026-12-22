@@ -366,7 +366,7 @@ enum PbDecode {
             case (20, .varint): commentNum = Int(reader.readInt32())
             case (21, .lengthDelimited): abstracts.append(abstract(reader.readBytes()))
             case (22, .lengthDelimited): media.append(self.media(reader.readBytes()))
-            case (26, .varint): isActivity = reader.readInt32() == 41
+            case (26, .varint): isActivity = [41, 76].contains(reader.readInt32())
             case (27, .varint): forumId = reader.readInt64()
             case (28, .lengthDelimited): forumName = reader.readString()
             case (40, .varint): firstPostId = reader.readInt64()
@@ -790,7 +790,7 @@ enum PbDecode {
             video: video, media: pictures, poll: nil,
             firstPostId: counts?.firstPostId ?? 0,
             hasAgree: counts?.hasAgree ?? false,
-            isActivity: threadType == 41
+            isActivity: [41, 76].contains(threadType)
         )
     }
 
@@ -1183,6 +1183,7 @@ enum PbDecode {
     static func forumPage(_ bytes: [UInt8]) -> ForumPage {
         var reader = ProtoReader(bytes)
         var forum: ForumDetail?
+        var headImage: String?
         var classic: [ThreadSummary] = []
         var laidOut: [ThreadSummary] = []
         var page = PageInfo.first
@@ -1198,6 +1199,7 @@ enum PbDecode {
                     case (2, .lengthDelimited): forum = forumDetail(inner.readBytes())
                     case (4, .lengthDelimited): page = self.page(inner.readBytes())
                     case (7, .lengthDelimited): classic.append(thread(inner.readBytes(), users: users))
+                    case (23, .lengthDelimited): headImage = activityHeadImage(inner.readBytes())
                     case (37, .lengthDelimited): tabs = navTabs(inner.readBytes())
                     case (126, .lengthDelimited): laidOut.append(contentsOf: feedListThreads(inner.readBytes(), listField: 2))
                     default: inner.skip(nested.wire)
@@ -1213,7 +1215,44 @@ enum PbDecode {
             classicThread.isTop && !threads.contains { $0.id == classicThread.id }
         }
         if !missingPinned.isEmpty { threads = missingPinned + threads }
+        // The head picture rides beside the forum in the response
+        // (activity_head 23), not inside ForumInfo, so it lands here.
+        if forum != nil { forum?.headImage = headImage }
         return ForumPage(forum: forum, threads: threads, page: page, tabs: tabs)
+    }
+
+    /// The picture the forum has set for the top of its page, from
+    /// ActivityHead (head_imgs 3, is_ad 13): the first head image of type
+    /// 28 == 1 (the forum's own picture; 2 is a stock gradient, 3 an
+    /// advert) with an img_url 1 and no play_url 25. An advert head
+    /// (is_ad) has no picture of the forum's at all.
+    private static func activityHeadImage(_ bytes: [UInt8]) -> String? {
+        var reader = ProtoReader(bytes)
+        var isAd = false
+        var picture: String?
+        while let tag = reader.nextTag() {
+            switch (tag.field, tag.wire) {
+            case (3, .lengthDelimited):
+                var img = ProtoReader(reader.readBytes())
+                var url = ""
+                var playUrl = ""
+                var type = 0
+                while let field = img.nextTag() {
+                    switch (field.field, field.wire) {
+                    case (1, .lengthDelimited): url = img.readString()
+                    case (25, .lengthDelimited): playUrl = img.readString()
+                    case (28, .varint): type = Int(img.readInt32())
+                    default: img.skip(field.wire)
+                    }
+                }
+                if picture == nil, type == 1, !url.isEmpty, playUrl.isEmpty {
+                    picture = url
+                }
+            case (13, .varint): isAd = reader.readInt32() != 0
+            default: reader.skip(tag.wire)
+            }
+        }
+        return isAd ? nil : picture
     }
 
     /// NavTabInfo, field 1, as FrsTabInfo: tabId 1, tabType 2, tabName 3, isGeneralTab 7.
@@ -1271,7 +1310,11 @@ enum PbDecode {
     }
 
     /// PbPageResponse: data 3 page, 6 post_list, 8 thread, 2 forum.
-    static func threadPage(_ bytes: [UInt8]) -> ThreadPage {
+    /// `sortType` is the order the page was asked in (0 正序 / 1 倒序 / 2 推荐）:
+    /// floor 0 holds adverts dressed as replies and is dropped, except in
+    /// 推荐， whose replies past its first page all come without their floors.
+    /// The first floor stays: it is the opening post the header renders.
+    static func threadPage(_ bytes: [UInt8], sortType: Int = 0) -> ThreadPage {
         var reader = ProtoReader(bytes)
         var thread: ThreadSummary?
         var forum: ForumSummary?
@@ -1310,7 +1353,16 @@ enum PbDecode {
         if let forum, thread?.forumAvatar.isEmpty ?? true {
             thread?.forumAvatar = forum.avatar
         }
-        return ThreadPage(thread: thread, forum: forum, posts: posts, page: page)
+        // A page of only adverts is not the end of the thread: has_more stands
+        // while the page carried anything past the opening post, even when
+        // every such floor was an advert and got dropped above.
+        let hasReplies = posts.contains { $0.floor != 1 }
+        let kept = posts.filter { $0.floor > 1 || $0.floor == 1 || (sortType == 2 && $0.floor == 0) }
+        let info = PageInfo(
+            currentPage: page.currentPage, totalPage: page.totalPage,
+            hasMore: page.hasMore && hasReplies, totalCount: page.totalCount
+        )
+        return ThreadPage(thread: thread, forum: forum, posts: kept, page: info)
     }
 
     /// PbFloorResponseData: page 1, subpost_list 4.

@@ -151,7 +151,6 @@ struct ForumHeaderSkeleton: View {
                 }
                 Spacer()
             }
-            SkeletonBar(height: 40, cornerRadius: 20)
         }
         .accessibilityHidden(true)
     }

@@ -154,8 +154,27 @@ struct ForumDetail: Identifiable, Hashable {
     let avatar: String
     let slogan: String
     let isLike: Bool
+    /// The picture the forum has set for the top of its page, from the
+    /// response's activity_head; nil when it has set none (adverts and
+    /// stock gradients in its place are left out at decode time).
+    var headImage: String? = nil
 
     var avatarURL: URL? { avatar.isEmpty ? nil : URL(string: avatar) }
+}
+
+/// How a user stands in one forum, from c/f/forum/getUserForumLevelInfo.
+struct ForumMember: Hashable {
+    let level: Int
+    /// The forum's own name for the level.
+    let levelName: String
+    let score: Int
+    /// The score the next level takes.
+    let levelUpScore: Int
+    /// How long they have followed the forum, or nil when they don't.
+    let followedDays: Int?
+    /// Days signed in to the forum in a row.
+    let signedDays: Int
+    let threadCount: Int
 }
 
 /// Which page a list is on, from tieba.Page.
@@ -211,7 +230,8 @@ struct ThreadSummary: Identifiable, Hashable {
     /// (Agree.hasAgree 2); false when the server did not say.
     var hasAgree: Bool = false
     /// Whether the thread is an official activity post: ThreadInfo.thread_type 26
-    /// == 41, upstream's ActivityThreadType. The 屏蔽 page filters these.
+    /// in {41, 76} — 41 in forums, 76 put into the recommendations — upstream's
+    /// ActivityThreadTypes. The 屏蔽 page filters these.
     var isActivity: Bool = false
 
     var createdDate: Date { Date(timeIntervalSince1970: TimeInterval(createTime)) }
@@ -308,6 +328,8 @@ struct PostModel: Identifiable, Hashable {
     var text: String {
         contents.map { $0.isImage ? "" : $0.text }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    /// The text as copied: a link brings the address it leads to with it.
+    var copiedText: String { contents.copiedText }
     var images: [RichContent] { contents.filter { $0.isImage } }
     var createdDate: Date { Date(timeIntervalSince1970: TimeInterval(time)) }
     var floorLabel: String { floor > 0 ? "\(floor)楼" : "" }
@@ -331,8 +353,94 @@ struct SubPostModel: Identifiable, Hashable {
     var text: String {
         contents.map { $0.isImage ? "" : $0.text }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    /// The text as copied: a link brings the address it leads to with it.
+    var copiedText: String { contents.copiedText }
     var images: [RichContent] { contents.filter { $0.isImage } }
     var createdDate: Date { Date(timeIntervalSince1970: TimeInterval(time)) }
+}
+
+/// The web address of a floor of a thread, or of the reply `subPostId` in it,
+/// which DeepLink reads back to the same floor or reply.
+func postUrl(threadId: Int64, postId: Int64, subPostId: Int64 = 0) -> String {
+    "https://tieba.baidu.com/p/\(threadId)?pid=\(postId)&cid=\(subPostId)#\(subPostId != 0 ? subPostId : postId)"
+}
+
+/// The address `url` leads to: links out of Tieba pass through its check page
+/// (/mo/q/checkurl), which names the real address in its `url` parameter.
+func realAddress(_ url: String) -> String {
+    guard let components = URLComponents(string: url), components.path == "/mo/q/checkurl",
+          let target = components.queryItems?.first(where: { $0.name == "url" })?.value else {
+        return url
+    }
+    let fixed = target.replacingOccurrences(of: "http://https://", with: "https://")
+    guard let parsed = URLComponents(string: fixed),
+          parsed.scheme == "http" || parsed.scheme == "https", parsed.host != nil else {
+        return url
+    }
+    return fixed
+}
+
+/// Whether `text` reads as a web address rather than as the name of one.
+func isAddressLike(_ text: String) -> Bool {
+    addressLikeHost(text) != nil
+}
+
+/// The host `text` names when it reads as a web address, lowercased.
+private func addressLikeHost(_ text: String) -> String? {
+    let pattern = #"(?i)(?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?::\d+)?(?:[/?#]\S*)?"#
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let regex = try? NSRegularExpression(pattern: pattern),
+          let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+          match.range == NSRange(trimmed.startIndex..., in: trimmed),
+          let hostRange = Range(match.range(at: 1), in: trimmed) else {
+        return nil
+    }
+    return trimmed[hostRange].lowercased()
+}
+
+/// Where `url` really goes when `text` reads as an address on another site, or nil.
+private func misleadingLinkHost(text: String, url: String) -> String? {
+    guard let shown = addressLikeHost(text),
+          let host = URLComponents(string: realAddress(url))?.host?.lowercased() else {
+        return nil
+    }
+    return sameSite(host, shown) ? nil : host
+}
+
+private func sameSite(_ a: String, _ b: String) -> Bool { siteOf(a) == siteOf(b) }
+
+/// The registered domain: the last two labels, three under a country's
+/// second level as com.cn.
+private func siteOf(_ host: String) -> String {
+    let labels = host.split(separator: ".").map(String.init)
+    let secondLevels: Set<String> = ["com", "net", "org", "gov", "edu", "co", "ac"]
+    let count = labels.count >= 3 && labels[labels.count - 1].count == 2
+        && secondLevels.contains(labels[labels.count - 2]) ? 3 : 2
+    return labels.suffix(count).joined(separator: ".")
+}
+
+extension Array where Element == RichContent {
+    /// The contents as copied: a link is copied with the address it leads to —
+    /// the address whole when the link shows an address (which can be cut
+    /// short), after its name when it shows a name instead. Pictures copy as
+    /// nothing, the way `text` leaves them out.
+    var copiedText: String {
+        map { content in
+            guard !content.isImage else { return "" }
+            // PbContent type 1 is a link; the rest copy as they read.
+            guard content.type == 1, !content.link.isEmpty else { return content.text }
+            let address = realAddress(content.link)
+            guard address.hasPrefix("http://") || address.hasPrefix("https://") else {
+                return content.text
+            }
+            if misleadingLinkHost(text: content.text, url: content.link) == nil,
+               isAddressLike(content.text) {
+                return address
+            }
+            // Set off by spaces, so what follows doesn't read as part of the address.
+            return "\(content.text) \(address) "
+        }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 /// A thread's page: the thread, its posts and where the list is.

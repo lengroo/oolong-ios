@@ -31,6 +31,8 @@ struct ForumHomeView: View {
     @State private var clipboardLink: DeepLink?
     /// The thread a clipboard or deep link asked for, fetched by id before it can open.
     @State private var clipboardThread: ThreadSummary?
+    @State private var clipboardPostId: Int64?
+    @State private var clipboardSubPostId: Int64?
     @State private var clipboardError: String?
 
     /// Pinned forums first, in pin order, then the rest in server order.
@@ -110,9 +112,9 @@ struct ForumHomeView: View {
             .navigationDestination(for: String.self) { name in
                 ForumThreadListView(forumName: name)
             }
-            .navigationDestination(isPresented: Binding(get: { clipboardThread != nil }, set: { if !$0 { clipboardThread = nil } })) {
+            .navigationDestination(isPresented: Binding(get: { clipboardThread != nil }, set: { if !$0 { clipboardThread = nil; clipboardPostId = nil; clipboardSubPostId = nil } })) {
                 if let thread = clipboardThread {
-                    ThreadDetailView(thread: thread, forumName: thread.forumName)
+                    ThreadDetailView(thread: thread, forumName: thread.forumName, targetPostId: clipboardPostId, targetSubPostId: clipboardSubPostId)
                 }
             }
             .animation(OolongMotion.page, value: clipboardThread != nil)
@@ -228,7 +230,11 @@ struct ForumHomeView: View {
             .onChange(of: router.threadToOpen) { tid in
                 guard let tid else { return }
                 router.threadToOpen = nil
-                Task { await openThreadById(tid) }
+                let postId = router.threadPostToOpen
+                let subPostId = router.threadSubPostToOpen
+                router.threadPostToOpen = nil
+                router.threadSubPostToOpen = nil
+                Task { await openThreadById(tid, postId: postId, subPostId: subPostId) }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 checkClipboard()
@@ -496,25 +502,27 @@ struct ForumHomeView: View {
             open(name)
         case .user:
             router.open(link)
-        case .thread(let tid, _):
-            Task { await openThreadById(tid) }
+        case .thread(let tid, let postId, let subPostId):
+            Task { await openThreadById(tid, postId: postId, subPostId: subPostId) }
         }
     }
 
     /// Fetches a thread by id so it can open. The request carries forumId 0 — the server
     /// resolves the forum from the thread — and the response carries the real forum.
     /// A failure puts the banner back with the error, so the link can be retried or ignored.
-    private func openThreadById(_ tid: Int64) async {
+    private func openThreadById(_ tid: Int64, postId: Int64? = nil, subPostId: Int64? = nil) async {
         do {
             let result = try await OolongAPI.shared.threadPage(threadId: tid, forumId: 0, page: 1)
             guard let thread = result.thread, thread.id != 0 else {
-                clipboardLink = .thread(tid: tid, postId: nil)
+                clipboardLink = .thread(tid: tid, postId: postId, subPostId: subPostId)
                 clipboardError = "打不开这个帖子"
                 return
             }
+            clipboardPostId = postId
+            clipboardSubPostId = subPostId
             clipboardThread = thread
         } catch {
-            clipboardLink = .thread(tid: tid, postId: nil)
+            clipboardLink = .thread(tid: tid, postId: postId, subPostId: subPostId)
             clipboardError = "打不开这个帖子"
         }
     }

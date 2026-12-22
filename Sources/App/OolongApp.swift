@@ -38,8 +38,33 @@ struct RootView: View {
     @EnvironmentObject private var account: AccountModel
     @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var router = Router.shared
-    @State private var tab = 0
-    @State private var mountedTabs: Set<Int> = [0]
+    @State private var tab: Int
+    @State private var mountedTabs: Set<Int>
+
+    /// The tab the app opens on, from the 启动时打开 setting: 动态 chosen and
+    /// then hidden (or an unknown value) opens on 首页, the way upstream
+    /// resolves it. The router starts on the same tab, so the indicator and
+    /// the page offsets agree from the first frame.
+    private static var didResolveStartTab = false
+
+    init() {
+        let settings = SettingsStore.shared
+        let start: Int
+        switch settings.startTab {
+        case "explore": start = settings.hideExplore ? 0 : 1
+        case "notification": start = 2
+        default: start = 0
+        }
+        _tab = State(initialValue: start)
+        _mountedTabs = State(initialValue: [start])
+        // Once only: this initializer runs again whenever the app body
+        // re-renders (a settings change does it), and the router must
+        // not be pulled back to the start tab from wherever the user is.
+        if !Self.didResolveStartTab {
+            Self.didResolveStartTab = true
+            Router.shared.selectedTab = start
+        }
+    }
     @State private var showSearch = false
     /// The shared namespace for page heroes (upstream's pageHero): an avatar in
     /// a list and the same avatar in the profile it opens fly between each
@@ -365,7 +390,13 @@ struct RootView: View {
         // Hiding 动态 while it is selected leaves a blank tab: the selection
         // would point at a tab that no longer exists, so move back to 首页.
         .onChange(of: settings.hideExplore) { value in
-            if value && tab == 1 { tab = 0 }
+            // The router moves too: tabOffset and the indicator read
+            // router.selectedTab, so moving only the local tab left the
+            // pages offset to a tab that no longer exists.
+            if value && tab == 1 {
+                tab = 0
+                router.selectedTab = 0
+            }
         }
     }
 

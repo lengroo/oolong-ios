@@ -119,14 +119,17 @@ final class ProtobufAPI {
 
     // MARK: - 用户发帖 c/u/feed/userpost
 
-    /// UserPostRequestData: uid 1, rn 2, is_thread 4, need_content 5, pn 26, common 27, ...
-    func userPosts(uid: Int64, page: Int, threads: Bool) async throws -> UserPostPage {
+    /// UserPostRequestData: uid 1, rn 2, is_thread 4, need_content 5,
+    /// forum_id 6, pn 26, common 27, ... With [forumId] only that forum's
+    /// threads come back (the member sheet's list); without it, every forum's.
+    func userPosts(uid: Int64, page: Int, threads: Bool, forumId: Int64? = nil) async throws -> UserPostPage {
         var request = ProtoWriter()
         var data = ProtoWriter()
         data.int64(1, uid)
         data.int32(2, 20)
         data.int32(4, threads ? 1 : 0)
         data.int32(5, 1)
+        if let forumId { data.int64(6, forumId) }
         if !threads { data.int32(9, 0) }
         data.int32(26, Int32(page))
         data.message(27, params.commonRequest(.proto))
