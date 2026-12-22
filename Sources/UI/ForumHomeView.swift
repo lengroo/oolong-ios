@@ -56,51 +56,7 @@ struct ForumHomeView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            List {
-                if settings.searchAtTop {
-                    searchRow
-                }
-                // A Tieba link on the clipboard: offer to open it, like upstream's
-                // clipboard detector. Dismissing it hides the banner for this link.
-                if let clipboardLink {
-                    Section {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "link")
-                                    .foregroundStyle(OolongTheme.accentText)
-                                Text(clipboardBannerText(for: clipboardLink))
-                                    .font(.subheadline)
-                                    .lineLimit(2)
-                                Spacer()
-                                Button("打开") {
-                                    openClipboardLink(clipboardLink)
-                                }
-                                .buttonStyle(.borderless)
-                                Button("忽略") {
-                                    self.clipboardLink = nil
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                            if let clipboardError {
-                                Text(clipboardError)
-                                    .font(.caption)
-                                    .foregroundStyle(OolongTheme.errorText)
-                            }
-                        }
-                    }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                }
-                // Upstream puts the visited forums directly under the search
-                // box, before the followed list; the port had them at the
-                // bottom, past twenty followed forums, where they were never seen.
-                recentsSection
-                if account.isSignedIn {
-                    followedSection
-                } else {
-                    signedOutSection
-                }
-            }
+            homeList
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(OolongTheme.background)
@@ -118,45 +74,7 @@ struct ForumHomeView: View {
                 }
             }
             .animation(OolongMotion.page, value: clipboardThread != nil)
-            .toolbar {
-                // Upstream's GlassTopBar puts its actions in one glass
-                // capsule (actionsInCapsule = true): the sign button and
-                // the layout toggle share a pill at the top right.
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 0) {
-                        if signing {
-                            ProgressView()
-                                .controlSize(.small)
-                                .frame(width: 40, height: 40)
-                        } else {
-                            Button {
-                                Task { await signFollowed() }
-                            } label: {
-                                Image(systemName: "checkmark.seal")
-                                    .font(.system(size: 20))
-                                    .frame(width: 40, height: 40)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("一键签到")
-                            .disabled(!account.isSignedIn || followed.isEmpty)
-                        }
-                        Button {
-                            settings.followedGridColumns = settings.followedGridColumns == 2 ? 1 : 2
-                        } label: {
-                            Image(systemName: settings.followedGridColumns == 2 ? "list.bullet" : "rectangle.grid.2x2")
-                                .font(.system(size: 20))
-                                .frame(width: 40, height: 40)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(settings.followedGridColumns == 2 ? "单列显示" : "双列显示")
-                    }
-                    .foregroundStyle(Color.primary)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(Color.primary.opacity(0.15), lineWidth: 1))
-                }
-            }
+            .toolbar { homeToolbar }
             .sheet(isPresented: $showLogin) {
                 WebLoginView().environmentObject(account)
             }
@@ -264,6 +182,100 @@ struct ForumHomeView: View {
         // not the system's ease — the push and the pop both follow it.
         .animation(OolongMotion.page, value: path)
         .appFontSize()
+    }
+
+    @ViewBuilder
+    private var clipboardSection: some View {
+        // A Tieba link on the clipboard: offer to open it, like upstream's
+        // clipboard detector. Dismissing it hides the banner for this link.
+        if let clipboardLink {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "link")
+                            .foregroundStyle(OolongTheme.accentText)
+                        Text(clipboardBannerText(for: clipboardLink))
+                            .font(.subheadline)
+                            .lineLimit(2)
+                        Spacer()
+                        Button("打开") {
+                            openClipboardLink(clipboardLink)
+                        }
+                        .buttonStyle(.borderless)
+                        Button("忽略") {
+                            self.clipboardLink = nil
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    if let clipboardError {
+                        Text(clipboardError)
+                            .font(.caption)
+                            .foregroundStyle(OolongTheme.errorText)
+                    }
+                }
+            }
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var homeToolbar: some ToolbarContent {
+            // Upstream's GlassTopBar puts its actions in one glass
+            // capsule (actionsInCapsule = true): the sign button and
+            // the layout toggle share a pill at the top right.
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 0) {
+                    if signing {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 40, height: 40)
+                    } else {
+                        Button {
+                            Task { await signFollowed() }
+                        } label: {
+                            Image(systemName: "checkmark.seal")
+                                .font(.system(size: 20))
+                                .frame(width: 40, height: 40)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("一键签到")
+                        .disabled(!account.isSignedIn || followed.isEmpty)
+                    }
+                    Button {
+                        settings.followedGridColumns = settings.followedGridColumns == 2 ? 1 : 2
+                    } label: {
+                        Image(systemName: settings.followedGridColumns == 2 ? "list.bullet" : "rectangle.grid.2x2")
+                            .font(.system(size: 20))
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(settings.followedGridColumns == 2 ? "单列显示" : "双列显示")
+                }
+                .foregroundStyle(Color.primary)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.primary.opacity(0.15), lineWidth: 1))
+            }
+    }
+
+    private var homeList: some View {
+        List {
+            if settings.searchAtTop {
+                searchRow
+            }
+            clipboardSection
+            // Upstream puts the visited forums directly under the search
+            // box, before the followed list; the port had them at the
+            // bottom, past twenty followed forums, where they were never seen.
+            recentsSection
+            if account.isSignedIn {
+                followedSection
+            } else {
+                signedOutSection
+            }
+        }
     }
 
     // MARK: - Rows

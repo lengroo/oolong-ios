@@ -153,53 +153,7 @@ struct ForumThreadListView: View {
         // Over the forum's picture the bar's title and icons go white,
         // until the page scrolls and the bar's own background comes in.
         .toolbarColorScheme(barOverPicture ? .dark : nil, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button {
-                        Task { await loadRule() }
-                    } label: {
-                        Label("查看吧规", systemImage: "doc.text")
-                    }
-                    .disabled(forum == nil)
-                    ShareLink(item: URL(string: "https://tieba.baidu.com/f?kw=\(forumName)")!) {
-                        Label("分享", systemImage: "square.and.arrow.up")
-                    }
-                    if following {
-                        Button(role: .destructive) {
-                            showUnfollowConfirm = true
-                        } label: {
-                            Label("取消关注", systemImage: "star.slash")
-                        }
-                        .disabled(followBusy)
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-                .accessibilityLabel("更多操作")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    ForumSearchView(forumName: forumName, forumId: forum?.id ?? 0)
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                }
-                .accessibilityLabel("吧内搜索")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    if account.isSignedIn {
-                        sheet = .composer
-                    } else {
-                        rowActions.showLogin = true
-                    }
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                }
-                .accessibilityLabel("发帖")
-                .disabled(forum == nil)
-            }
-        }
+        .toolbar { forumToolbar }
         .refreshable {
             await reload()
         }
@@ -287,6 +241,56 @@ struct ForumThreadListView: View {
     /// The thread list, split out of `body` so the type checker can
     /// handle each piece in reasonable time.
     @ViewBuilder
+    @ToolbarContentBuilder
+    private var forumToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button {
+                    Task { await loadRule() }
+                } label: {
+                    Label("查看吧规", systemImage: "doc.text")
+                }
+                .disabled(forum == nil)
+                ShareLink(item: URL(string: "https://tieba.baidu.com/f?kw=\(forumName)")!) {
+                    Label("分享", systemImage: "square.and.arrow.up")
+                }
+                if following {
+                    Button(role: .destructive) {
+                        showUnfollowConfirm = true
+                    } label: {
+                        Label("取消关注", systemImage: "star.slash")
+                    }
+                    .disabled(followBusy)
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityLabel("更多操作")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            NavigationLink {
+                ForumSearchView(forumName: forumName, forumId: forum?.id ?? 0)
+            } label: {
+                Image(systemName: "magnifyingglass")
+            }
+            .accessibilityLabel("吧内搜索")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                if account.isSignedIn {
+                    sheet = .composer
+                } else {
+                    rowActions.showLogin = true
+                }
+            } label: {
+                Image(systemName: "square.and.pencil")
+            }
+            .accessibilityLabel("发帖")
+            .disabled(forum == nil)
+        }
+    
+    }
+
     private var threadList: some View {
         // The forum's picture is pinned to the top of the screen behind the
         // list, melting into the page where the header is; the header row

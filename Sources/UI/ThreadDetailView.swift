@@ -195,137 +195,7 @@ struct ThreadDetailView: View {
         }
         .animation(OolongMotion.settle, value: settings.hideReply)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                NavigationLink {
-                    ForumThreadListView(forumName: current.forumName)
-                } label: {
-                    HStack(spacing: 6) {
-                        AvatarView(url: nil, name: current.forumName, size: 28, ring: true)
-                        Text(current.forumName)
-                            .font(.system(size: 15, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                }
-                .buttonStyle(PressButtonStyle(scale: 0.95))
-            }
-
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    Task { await threadAgree() }
-                } label: {
-                    HStack(spacing: 4) {
-                        ToggleIcon(checked: isThreadLiked, on: "heart.fill", off: "heart")
-                        if shownThreadAgreeNum > 0 {
-                            Text(shownThreadAgreeNum.abbreviated)
-                                .contentTransition(.opacity)
-                        }
-                    }
-                    .foregroundStyle(isThreadLiked ? OolongTheme.accentText : Color.primary)
-                    .animation(OolongMotion.settle, value: shownThreadAgreeNum)
-                }
-                .buttonStyle(PressButtonStyle(scale: 0.9))
-                .accessibilityLabel("给主题点赞")
-                .accessibilityValue(isThreadLiked ? "已点赞" : "未点赞")
-            }
-
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Menu {
-                        sortPicker
-                    } label: {
-                        Label("排序：\(sortName)", systemImage: sortType == 2 ? "flame" : "arrow.up.arrow.down")
-                    }
-                    Button {
-                        jumpText = String(max(page, 1))
-                        showJump = true
-                    } label: {
-                        // Outside 正序 the page on screen isn't known, so the
-                        // menu gives the number of pages instead.
-                        Label(
-                            sortType == 0 && page > 0 ? "跳转页（\(page) / \(totalPages)）" : "跳转页（共 \(totalPages) 页）",
-                            systemImage: "arrow.up.arrow.down.circle"
-                        )
-                    }
-                    .disabled(!canJump)
-                    Button {
-                        Task { await toggleStore() }
-                    } label: {
-                        Label(stored ? "取消收藏" : "收藏", systemImage: stored ? "bookmark.fill" : "bookmark")
-                    }
-                    // Offline saving is manual, the way upstream does it: save here,
-                    // update the saved copy here, delete it here.
-                    if offlineRecord == nil {
-                        Button {
-                            Task { await saveOffline() }
-                        } label: {
-                            Label("离线保存", systemImage: "arrow.down.circle")
-                        }
-                    } else {
-                        Button {
-                            Task { await saveOffline() }
-                        } label: {
-                            Label("更新离线版本", systemImage: "arrow.clockwise.circle")
-                        }
-                        Button(role: .destructive) {
-                            Task { await deleteOffline() }
-                        } label: {
-                            Label("删除离线版本", systemImage: "trash")
-                        }
-                    }
-                    Button {
-                        Task { await report() }
-                    } label: {
-                        Label("举报", systemImage: "flag")
-                    }
-                    if isOwnThread {
-                        Button(role: .destructive) {
-                            Task { await deleteThread() }
-                        } label: {
-                            Label("删除主题", systemImage: "trash")
-                        }
-                    }
-                    Divider()
-                    Button {
-                        if followError {
-                            Task { await loadFollowState() }
-                        } else {
-                            Task { await toggleFollow() }
-                        }
-                    } label: {
-                        Label(
-                            followError ? "关注状态未知，点按重试" : (isFollowing ? "取消关注本吧" : "关注本吧"),
-                            systemImage: followError ? "exclamationmark.circle" : (isFollowing ? "heart.slash" : "heart")
-                        )
-                    }
-                    .disabled(following || !account.isSignedIn)
-                    Divider()
-                    Button {
-                        sheet = .moderation
-                    } label: {
-                        Label("吧务管理", systemImage: "shield.lefthalf.filled")
-                    }
-                    ShareLink(item: URL(string: "https://tieba.baidu.com/p/\(thread.id)")!) {
-                        Label("分享", systemImage: "square.and.arrow.up")
-                    }
-                    Button {
-                        UIPasteboard.general.string = "https://tieba.baidu.com/p/\(thread.id)"
-                    } label: {
-                        Label("复制链接", systemImage: "link")
-                    }
-                    Button {
-                        if let url = URL(string: "https://tieba.baidu.com/p/\(thread.id)") {
-                            UIApplication.shared.open(url)
-                        }
-                    } label: {
-                        Label("在浏览器打开", systemImage: "safari")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-                .accessibilityLabel("更多操作")
-            }
-        }
+        .toolbar { threadToolbar }
         .refreshable {
             await reload()
         }
@@ -428,6 +298,140 @@ struct ThreadDetailView: View {
         }
 
         .modifier(PushDepthReporter())
+    }
+
+    @ToolbarContentBuilder
+    private var threadToolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            NavigationLink {
+                ForumThreadListView(forumName: current.forumName)
+            } label: {
+                HStack(spacing: 6) {
+                    AvatarView(url: nil, name: current.forumName, size: 28, ring: true)
+                    Text(current.forumName)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(PressButtonStyle(scale: 0.95))
+        }
+
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                Task { await threadAgree() }
+            } label: {
+                HStack(spacing: 4) {
+                    ToggleIcon(checked: isThreadLiked, on: "heart.fill", off: "heart")
+                    if shownThreadAgreeNum > 0 {
+                        Text(shownThreadAgreeNum.abbreviated)
+                            .contentTransition(.opacity)
+                    }
+                }
+                .foregroundStyle(isThreadLiked ? OolongTheme.accentText : Color.primary)
+                .animation(OolongMotion.settle, value: shownThreadAgreeNum)
+            }
+            .buttonStyle(PressButtonStyle(scale: 0.9))
+            .accessibilityLabel("给主题点赞")
+            .accessibilityValue(isThreadLiked ? "已点赞" : "未点赞")
+        }
+
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Menu {
+                    sortPicker
+                } label: {
+                    Label("排序：\(sortName)", systemImage: sortType == 2 ? "flame" : "arrow.up.arrow.down")
+                }
+                Button {
+                    jumpText = String(max(page, 1))
+                    showJump = true
+                } label: {
+                    // Outside 正序 the page on screen isn't known, so the
+                    // menu gives the number of pages instead.
+                    Label(
+                        sortType == 0 && page > 0 ? "跳转页（\(page) / \(totalPages)）" : "跳转页（共 \(totalPages) 页）",
+                        systemImage: "arrow.up.arrow.down.circle"
+                    )
+                }
+                .disabled(!canJump)
+                Button {
+                    Task { await toggleStore() }
+                } label: {
+                    Label(stored ? "取消收藏" : "收藏", systemImage: stored ? "bookmark.fill" : "bookmark")
+                }
+                // Offline saving is manual, the way upstream does it: save here,
+                // update the saved copy here, delete it here.
+                if offlineRecord == nil {
+                    Button {
+                        Task { await saveOffline() }
+                    } label: {
+                        Label("离线保存", systemImage: "arrow.down.circle")
+                    }
+                } else {
+                    Button {
+                        Task { await saveOffline() }
+                    } label: {
+                        Label("更新离线版本", systemImage: "arrow.clockwise.circle")
+                    }
+                    Button(role: .destructive) {
+                        Task { await deleteOffline() }
+                    } label: {
+                        Label("删除离线版本", systemImage: "trash")
+                    }
+                }
+                Button {
+                    Task { await report() }
+                } label: {
+                    Label("举报", systemImage: "flag")
+                }
+                if isOwnThread {
+                    Button(role: .destructive) {
+                        Task { await deleteThread() }
+                    } label: {
+                        Label("删除主题", systemImage: "trash")
+                    }
+                }
+                Divider()
+                Button {
+                    if followError {
+                        Task { await loadFollowState() }
+                    } else {
+                        Task { await toggleFollow() }
+                    }
+                } label: {
+                    Label(
+                        followError ? "关注状态未知，点按重试" : (isFollowing ? "取消关注本吧" : "关注本吧"),
+                        systemImage: followError ? "exclamationmark.circle" : (isFollowing ? "heart.slash" : "heart")
+                    )
+                }
+                .disabled(following || !account.isSignedIn)
+                Divider()
+                Button {
+                    sheet = .moderation
+                } label: {
+                    Label("吧务管理", systemImage: "shield.lefthalf.filled")
+                }
+                ShareLink(item: URL(string: "https://tieba.baidu.com/p/\(thread.id)")!) {
+                    Label("分享", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    UIPasteboard.general.string = "https://tieba.baidu.com/p/\(thread.id)"
+                } label: {
+                    Label("复制链接", systemImage: "link")
+                }
+                Button {
+                    if let url = URL(string: "https://tieba.baidu.com/p/\(thread.id)") {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Label("在浏览器打开", systemImage: "safari")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityLabel("更多操作")
+        }
+    
     }
 
     private var scrollContent: some View {
