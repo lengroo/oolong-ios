@@ -77,8 +77,9 @@ struct ThreadDetailView: View {
     /// set once the new floor is in the list, consumed by scrollContent.
     @State private var scrollToPostId: Int64?
 
-    /// seeLz opens the thread showing only the original poster; initialSortType overrides
-    /// the default sort (0 正序 / 1 倒序 / 2 热门） — both from the 收藏页的打开设置.
+    /// seeLz opens the thread showing only the original poster; initialSortType is an
+    /// order of the thread's own (0 正序 / 1 倒序 / 2 热门）, from the 收藏页的打开设置.
+    /// Without one the thread opens by the global 打开时倒序浏览 setting.
     /// offline opens a saved copy instead of the network.
     private let initialSortType: Int?
 
@@ -259,7 +260,7 @@ struct ThreadDetailView: View {
         .task {
             if !sortApplied {
                 // 热门 is the server's ranking; an offline page opens in 正序 instead.
-                let wanted = initialSortType ?? settings.defaultSortType
+                let wanted = initialSortType ?? (settings.threadDescSort ? 1 : 0)
                 sortType = offline && wanted == 2 ? 0 : wanted
                 sortApplied = true
             }

@@ -298,6 +298,13 @@ final class SettingsStore: ObservableObject {
         set { set(newValue, Keys.collectThreadDescSort) }
     }
 
+    /// A thread opens newest floors first, unless it is opened in an order
+    /// of its own (upstream thread_desc_sort, default off).
+    var threadDescSort: Bool {
+        get { flag(Keys.threadDescSort, false) }
+        set { set(newValue, Keys.threadDescSort) }
+    }
+
     /// The pinned section of a forum starts as one collapsed row.
     var forumTopsFolded: Bool {
         get { flag(Keys.forumTopsFolded, false) }
@@ -469,6 +476,7 @@ final class SettingsStore: ObservableObject {
         static let hideIpLocation = "hideIpLocation"
         static let collectThreadSeeLz = "collect_thread_see_lz"
         static let collectThreadDescSort = "collect_thread_desc_sort"
+        static let threadDescSort = "thread_desc_sort"
         static let forumTopsFolded = "forum_tops_folded"
         static let forumFabFunction = "forumFabFunction"
         static let clipboardLinks = "clipboard_links"

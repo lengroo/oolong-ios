@@ -972,12 +972,16 @@ struct BrowseSettingsView: View {
                     Text("热门").tag("hot")
                     Text("最早").tag("earliest")
                 }
+                Toggle("打开时倒序浏览", isOn: $settings.threadDescSort)
+            } header: {
+                Text("帖子")
+            }
+
+            Section {
                 Toggle("打开时只看楼主", isOn: $settings.collectThreadSeeLz)
                 Toggle("打开时倒序浏览", isOn: $settings.collectThreadDescSort)
             } header: {
-                Text("帖子")
-            } footer: {
-                Text("打开时只看楼主、倒序浏览只对「我的收藏」里打开的帖子生效。")
+                Text("收藏的帖子")
             }
 
             Section {

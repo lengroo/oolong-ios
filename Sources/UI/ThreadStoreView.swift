@@ -36,7 +36,7 @@ struct ThreadStoreView: View {
                         thread: thread,
                         forumName: thread.forumName,
                         seeLz: settings.collectThreadSeeLz,
-                        initialSortType: settings.collectThreadDescSort ? 1 : nil
+                        initialSortType: settings.collectThreadDescSort ? 1 : 0
                     )
                 } label: {
                     ThreadRowView(
