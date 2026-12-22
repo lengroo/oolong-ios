@@ -2,7 +2,7 @@
 
 第三方贴吧客户端 [HuanCheng65/Oolong](https://github.com/HuanCheng65/Oolong)（Android，Kotlin + Compose）的 iOS 移植版：同一套贴吧 HTTP／protobuf 协议、同样的签名与隐私编码，界面用 SwiftUI 重写。登录与上游一致（百度 passport 网页登录 + cookie 回传）。
 
-当前版本：**1.0.4（build 48）**，iOS 16.0+，无第三方依赖。
+当前版本：**1.0.5（build 48）**，iOS 16.0+，无第三方依赖。
 
 ## 功能
 
@@ -22,13 +22,13 @@
 
 ## 安装
 
-从 [Releases](../../releases) 下载 `Oolong-1.0.4.ipa`（未签名）：
+从 [Releases](../../releases) 下载 `Oolong-1.0.5.ipa`（未签名）：
 
 - **TrollStore**：直接安装未签名包。
 - **自签**：用仓库里的脚本重签，再用证书 + OTA 安装：
 
 ```bash
-./scripts/sign_ipa.sh Oolong-1.0.4.ipa cert.p12 证书密码 app.mobileprovision
+./scripts/sign_ipa.sh Oolong-1.0.5.ipa cert.p12 证书密码 app.mobileprovision
 ```
 
 ## 从源码构建
