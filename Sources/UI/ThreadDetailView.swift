@@ -405,10 +405,10 @@ struct ThreadDetailView: View {
                 .environmentObject(account)
             }
         }
+        .sheet(item: $memberAuthor) { author in
+            ForumMemberSheetView(author: author, forumId: forumId, forumName: forumName)
+        }
         .fullScreenCover(item: $viewerRequest) { request in
-            .sheet(item: $memberAuthor) { author in
-                ForumMemberSheetView(author: author, forumId: forumId, forumName: forumName)
-            }
             PhotoViewer(images: request.images, startIndex: request.startIndex, threadId: request.threadId, forumId: request.forumId, loadReplies: request.loadReplies, loadSubReplies: request.loadSubReplies)
         }
         .fullScreenCover(item: $playingVideo) { video in
