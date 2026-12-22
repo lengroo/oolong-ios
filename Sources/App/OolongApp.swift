@@ -294,8 +294,7 @@ struct RootView: View {
                 snapBack()
             }
 
-            // Nagram-iOS style (NextAlone/Nagram-iOS, from its look — its UIKit
-            // code cannot be dropped into this SwiftUI app): a glass pill with a
+            // Liquid Glass bar (geometry from Nagram-iOS, NextAlone/Nagram-iOS): a glass pill with a
             // thin border, a sliding selection indicator behind the active tab,
             // and a matching glass search circle.
             HStack(spacing: 8) {
@@ -321,15 +320,14 @@ struct RootView: View {
                         let buttonWidth = (width - 8 - 2 * (count - 1)) / count
                         let place = min(max(indicatorPlace, 0), count - 1)
                         Capsule()
-                            .fill(OolongTheme.emphasis.opacity(0.12))
+                            .fill(Color.clear)
                             .frame(width: buttonWidth, height: 56)
+                            .modifier(LiquidGlassSurface(shape: Capsule(), style: .indicator))
                             .offset(x: 4 + place * (buttonWidth + 2), y: 4)
                             .animation(OolongMotion.glide, value: router.selectedTab)
                     }
                 }
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 100, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 100, style: .continuous).stroke(Color.primary.opacity(0.15), lineWidth: 1))
-                .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+                .modifier(LiquidGlassSurface(shape: Capsule(), style: .bar))
                 // The active-state change must not animate the bar's layout:
                 // an animated font-weight change squeezes the buttons and the
                 // labels wrap to two lines mid-switch.
@@ -343,13 +341,12 @@ struct RootView: View {
                             .font(.system(size: 24, weight: .semibold))
                             .foregroundStyle(Color.primary)
                             .frame(width: 64, height: 64)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 1))
-                            .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
+                            .modifier(LiquidGlassSurface(shape: Circle(), style: .bar, interactive: true))
                     }
                     .accessibilityLabel("搜索")
                 }
             }
+            .modifier(LiquidGlassContainer())
             .padding(.horizontal, 16)
             .padding(.bottom, 6)
             // The bar only belongs on a tab page: once a tab pushes a page
@@ -465,5 +462,77 @@ struct RootView: View {
     private var unreadCount: Int {
         guard let reminder = account.reminder else { return 0 }
         return reminder.replyMe + reminder.atMe + reminder.agreeMe
+    }
+}
+
+/// Liquid Glass surface for the floating bar. On iOS 26 (and built with a
+/// compiler/SDK that knows the symbols — Swift 6.2 / Xcode 26) the pill,
+/// search circle and selection indicator are real Liquid Glass; everywhere
+/// else they fall back to the previous ultra-thin material + hairline +
+/// shadow, pixel for pixel. The compiler guard matters: `#available` alone
+/// does not hide a missing SDK symbol from an older toolchain, and CI may
+/// still be on one — there the glass code is not compiled at all and the
+/// fallback is what ships.
+private struct LiquidGlassSurface<S: Shape>: ViewModifier {
+    enum Style { case bar, indicator }
+    let shape: S
+    let style: Style
+    var interactive: Bool = false
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            switch style {
+            case .bar:
+                if interactive {
+                    content.glassEffect(.regular.interactive(), in: shape)
+                } else {
+                    content.glassEffect(.regular, in: shape)
+                }
+            case .indicator:
+                // The selected tab's lens: tinted glass, the way the system
+                // tab bar marks its selection. No glow, no extra animation —
+                // the glide spring that already moves it does the work.
+                content.glassEffect(.regular.tint(OolongTheme.emphasis.opacity(0.28)), in: shape)
+            }
+        } else {
+            fallback(content)
+        }
+        #else
+        fallback(content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func fallback(_ content: Content) -> some View {
+        switch style {
+        case .bar:
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(shape.stroke(Color.primary.opacity(0.15), lineWidth: 1))
+                .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        case .indicator:
+            content
+                .background(OolongTheme.emphasis.opacity(0.12), in: shape)
+        }
+    }
+}
+
+/// Groups the pill and the search circle in one GlassEffectContainer so the
+/// two glass shapes refract and morph as a set, per Liquid Glass guidance.
+/// A no-op where glass is unavailable.
+private struct LiquidGlassContainer: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 8) { content }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }
