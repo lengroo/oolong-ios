@@ -326,6 +326,7 @@ struct RootView: View {
                             .offset(x: 4 + place * (buttonWidth + 2), y: 4)
                             .animation(OolongMotion.glide, value: router.selectedTab)
                     }
+                    .allowsHitTesting(false)
                 }
                 .modifier(LiquidGlassSurface(shape: Capsule(), style: .bar))
                 // The active-state change must not animate the bar's layout:
@@ -342,11 +343,18 @@ struct RootView: View {
                             .foregroundStyle(Color.primary)
                             .frame(width: 64, height: 64)
                             .modifier(LiquidGlassSurface(shape: Circle(), style: .bar, interactive: true))
+                            .contentShape(Circle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityLabel("搜索")
                 }
             }
             .modifier(LiquidGlassContainer())
+            // A horizontal drag that starts on the bar itself switches tabs
+            // too (the indicator follows): the bar sits above the pager, so
+            // without this the touch never reaches the pager's gesture.
+            // minimumDistance 10 keeps taps on the buttons untouched.
+            .simultaneousGesture(swipeGesture)
             .padding(.horizontal, 16)
             .padding(.bottom, 6)
             // The bar only belongs on a tab page: once a tab pushes a page
@@ -450,7 +458,9 @@ struct RootView: View {
             }
             .foregroundStyle(active ? OolongTheme.emphasis : OolongTheme.secondaryText)
             .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
             .frame(height: 56)
+            .contentShape(Rectangle())
         }
         // Equal-width buttons that fill the pill: a content-sized button lets
         // a semibold label wrap to two lines and the whole pill grows taller.
@@ -483,18 +493,27 @@ private struct LiquidGlassSurface<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
+            // The glass is a background shape behind the content, never a
+            // layer over it: glassEffect applied to the pill itself (which
+            // contains the tab buttons) swallowed every tap and drag on
+            // the bar (build 51). Behind the content and out of hit
+            // testing, the buttons and the bar's drag gesture own touches.
             switch style {
             case .bar:
-                if interactive {
-                    content.glassEffect(.regular.interactive(), in: shape)
-                } else {
-                    content.glassEffect(.regular, in: shape)
+                content.background {
+                    shape.fill(.clear)
+                        .glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+                        .allowsHitTesting(false)
                 }
             case .indicator:
                 // The selected tab's lens: tinted glass, the way the system
                 // tab bar marks its selection. No glow, no extra animation —
                 // the glide spring that already moves it does the work.
-                content.glassEffect(.regular.tint(OolongTheme.emphasis.opacity(0.28)), in: shape)
+                content.background {
+                    shape.fill(.clear)
+                        .glassEffect(.regular.tint(OolongTheme.emphasis.opacity(0.28)), in: shape)
+                        .allowsHitTesting(false)
+                }
             }
         } else {
             fallback(content)
@@ -528,6 +547,7 @@ private struct LiquidGlassSurface<S: Shape>: ViewModifier {
                             startPoint: .top, endPoint: .bottom
                         )
                     )
+                    .allowsHitTesting(false)
                 }
                 .overlay {
                     shape.stroke(
@@ -537,6 +557,7 @@ private struct LiquidGlassSurface<S: Shape>: ViewModifier {
                         ),
                         lineWidth: 1
                     )
+                    .allowsHitTesting(false)
                 }
                 .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
         case .indicator:
@@ -553,6 +574,7 @@ private struct LiquidGlassSurface<S: Shape>: ViewModifier {
                             startPoint: .top, endPoint: .bottom
                         )
                     )
+                    .allowsHitTesting(false)
                 }
                 .overlay {
                     shape.stroke(
@@ -562,6 +584,7 @@ private struct LiquidGlassSurface<S: Shape>: ViewModifier {
                         ),
                         lineWidth: 1
                     )
+                    .allowsHitTesting(false)
                 }
         }
     }
