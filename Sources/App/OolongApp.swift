@@ -468,8 +468,8 @@ struct RootView: View {
 /// Liquid Glass surface for the floating bar. On iOS 26 (and built with a
 /// compiler/SDK that knows the symbols — Swift 6.2 / Xcode 26) the pill,
 /// search circle and selection indicator are real Liquid Glass; everywhere
-/// else they fall back to the previous ultra-thin material + hairline +
-/// shadow, pixel for pixel. The compiler guard matters: `#available` alone
+/// else they fall back to a pseudo-glass treatment (layered material,
+/// specular sheen, gradient rim) approximating the same look. The compiler guard matters: `#available` alone
 /// does not hide a missing SDK symbol from an older toolchain, and CI may
 /// still be on one — there the glass code is not compiled at all and the
 /// fallback is what ships.
@@ -504,17 +504,65 @@ private struct LiquidGlassSurface<S: Shape>: ViewModifier {
         #endif
     }
 
+    /// Pseudo Liquid Glass for iOS < 26 (rob: 旧系统做个伪液态玻璃）:
+    /// layered ultra-thin blur, a specular sheen falling from the top edge,
+    /// a bright gradient rim that catches light at the top and fades at the
+    /// bottom, and a faint darkening at the lower edge for the refraction
+    /// illusion. All static gradients over the system material — no extra
+    /// blur passes, nothing recalculated per frame, no glow.
     @ViewBuilder
     private func fallback(_ content: Content) -> some View {
         switch style {
         case .bar:
             content
                 .background(.ultraThinMaterial, in: shape)
-                .overlay(shape.stroke(Color.primary.opacity(0.15), lineWidth: 1))
-                .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+                .overlay {
+                    shape.fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .white.opacity(0.28), location: 0),
+                                .init(color: .white.opacity(0.06), location: 0.38),
+                                .init(color: .clear, location: 0.62),
+                                .init(color: .black.opacity(0.05), location: 1),
+                            ],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                    )
+                }
+                .overlay {
+                    shape.stroke(
+                        LinearGradient(
+                            colors: [.white.opacity(0.65), .white.opacity(0.18), Color.primary.opacity(0.10)],
+                            startPoint: .top, endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    )
+                }
+                .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
         case .indicator:
             content
-                .background(OolongTheme.emphasis.opacity(0.12), in: shape)
+                .background(OolongTheme.emphasis.opacity(0.14), in: shape)
+                .overlay {
+                    shape.fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .white.opacity(0.38), location: 0),
+                                .init(color: .white.opacity(0.10), location: 0.45),
+                                .init(color: .clear, location: 1),
+                            ],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                    )
+                }
+                .overlay {
+                    shape.stroke(
+                        LinearGradient(
+                            colors: [.white.opacity(0.55), .white.opacity(0.12)],
+                            startPoint: .top, endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    )
+                }
         }
     }
 }
