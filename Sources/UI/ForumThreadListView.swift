@@ -240,7 +240,6 @@ struct ForumThreadListView: View {
     }
     /// The thread list, split out of `body` so the type checker can
     /// handle each piece in reasonable time.
-    @ViewBuilder
     @ToolbarContentBuilder
     private var forumToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
