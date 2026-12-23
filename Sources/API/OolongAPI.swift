@@ -187,8 +187,8 @@ final class OolongAPI {
         let sort = orderOf(threadId: threadId, sortType: sortType)
         // Left to the server, the first page would come oldest first in
         // place of its pick, so 推荐 asks for it by number.
-        let page = sort == 2 && postId == 0 ? max(1, page) : page
-        let cacheKey = CacheKey.posts(thread: threadId, page: page, sort: sort, onlyAuthor: seeLz,
+        let pageNumber = sort == 2 && postId == 0 ? max(1, page) : page
+        let cacheKey = CacheKey.posts(thread: threadId, page: pageNumber, sort: sort, onlyAuthor: seeLz,
                                       account: accountTag)
         // An anchored page is not the numbered page the cache key names, so it
         // neither reads nor writes the page cache.
@@ -200,7 +200,7 @@ final class OolongAPI {
             }
         }
 
-        let bytes = try await client.postProtobuf(.proto, path: "c/f/pb/page?cmd=302001&format=protobuf", message: threadPageMessage(threadId: threadId, forumId: forumId, page: page, seeLz: seeLz, sortType: sort, lastPostId: lastPostId, postId: postId, back: back), fields: params.stokenField())
+        let bytes = try await client.postProtobuf(.proto, path: "c/f/pb/page?cmd=302001&format=protobuf", message: threadPageMessage(threadId: threadId, forumId: forumId, page: pageNumber, seeLz: seeLz, sortType: sort, lastPostId: lastPostId, postId: postId, back: back), fields: params.stokenField())
         let page = PbDecode.threadPage(bytes, sortType: sort)
         if page.thread != nil { notePick(threadId: threadId, hasPick: page.hasPick) }
         if postId == 0, !page.posts.isEmpty {
