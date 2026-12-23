@@ -106,6 +106,12 @@ final class SettingsStore: ObservableObject {
         set { set(newValue, Keys.recordThreadHistory) }
     }
 
+    /// Whether lists mark the threads read before (upstream markReadThreads).
+    var markReadThreads: Bool {
+        get { flag(Keys.markReadThreads, true) }
+        set { set(newValue, Keys.markReadThreads) }
+    }
+
     var defaultSortType: Int {
         get { defaults.object(forKey: Keys.defaultSortType) as? Int ?? 0 }
         set { set(newValue, Keys.defaultSortType) }
@@ -470,6 +476,7 @@ final class SettingsStore: ObservableObject {
         static let swipeSwitchesTab = "swipeSwitchesTab"
         static let homePageShowHistoryForum = "homePageShowHistoryForum"
         static let recordThreadHistory = "recordThreadHistory"
+        static let markReadThreads = "markReadThreads"
         static let autoSign = "auto_sign"
         static let autoSignTime = "auto_sign_time"
         static let reduceMotion = "reduceMotion"

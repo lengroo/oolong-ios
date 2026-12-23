@@ -1309,7 +1309,19 @@ enum PbDecode {
         return (threads, .first)
     }
 
-    /// PbPageResponse: data 3 page, 6 post_list, 8 thread, 2 forum.
+    /// PbSortType: sort_type 1.
+    private static func sortTypeOf(_ bytes: [UInt8]) -> Int {
+        var reader = ProtoReader(bytes)
+        while let tag = reader.nextTag() {
+            if tag.field == 1, tag.wire == .varint {
+                return Int(reader.readInt32())
+            }
+            reader.skip(tag.wire)
+        }
+        return 0
+    }
+
+    /// PbPageResponse: data 3 page, 6 post_list, 8 thread, 2 forum, 49 pb_sort_info.
     /// `sortType` is the order the page was asked in (0 正序 / 1 倒序 / 2 推荐）:
     /// floor 0 holds adverts dressed as replies and is dropped, except in
     /// 推荐， whose replies past its first page all come without their floors.
@@ -1320,6 +1332,7 @@ enum PbDecode {
         var forum: ForumSummary?
         var posts: [PostModel] = []
         var page = PageInfo.first
+        var sortTypes: [Int] = []
         while let tag = reader.nextTag() {
             if tag.field == 2, tag.wire == .lengthDelimited {
                 let data = reader.readBytes()
@@ -1333,6 +1346,7 @@ enum PbDecode {
                     case (3, .lengthDelimited): page = self.page(inner.readBytes())
                     case (6, .lengthDelimited): posts.append(post(inner.readBytes(), users: users))
                     case (8, .lengthDelimited): thread = self.thread(inner.readBytes(), users: users)
+                    case (49, .lengthDelimited): sortTypes.append(sortTypeOf(inner.readBytes()))
                     default: inner.skip(nested.wire)
                     }
                 }
@@ -1353,6 +1367,10 @@ enum PbDecode {
         if let forum, thread?.forumAvatar.isEmpty ?? true {
             thread?.forumAvatar = forum.avatar
         }
+        // The page counts the first floor too, which lists don't.
+        if thread != nil {
+            thread?.replyNum = max(0, (thread?.replyNum ?? 0) - 1)
+        }
         // A page of only adverts is not the end of the thread: has_more stands
         // while the page carried anything past the opening post, even when
         // every such floor was an advert and got dropped above.
@@ -1362,7 +1380,10 @@ enum PbDecode {
             currentPage: page.currentPage, totalPage: page.totalPage,
             hasMore: page.hasMore && hasReplies, totalCount: page.totalCount
         )
-        return ThreadPage(thread: thread, forum: forum, posts: kept, page: info)
+        // The orders the server tells it has for the replies: no list at
+        // all, or one holding 推荐 (2), means it has its pick.
+        let hasPick = sortTypes.isEmpty || sortTypes.contains(2)
+        return ThreadPage(thread: thread, forum: forum, posts: kept, page: info, hasPick: hasPick)
     }
 
     /// PbFloorResponseData: page 1, subpost_list 4.

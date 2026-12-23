@@ -39,6 +39,13 @@ struct ThreadDetailView: View {
     @State private var buttonToast: ButtonToast?
     @State private var sortType = 0
     @State private var sortApplied = false
+    /// Whether the server has a pick （推荐） of this thread's replies,
+    /// as its page last said; without one the menu leaves 推荐 out and
+    /// the replies are read oldest first.
+    @State private var hasPick = true
+    /// How many replies the user knows the thread to have: the most any
+    /// copy of it told, and the user's own since. -1 while unknown.
+    @State private var knownReplies = -1
     @State private var onlyAuthor = false
     @State private var expanded: [Int64: [SubPostModel]] = [:]
     @State private var loadingFloor: Int64?
@@ -130,6 +137,7 @@ struct ThreadDetailView: View {
         self.initialSortType = initialSortType
         self.targetPostId = targetPostId
         self.targetSubPostId = targetSubPostId
+        _knownReplies = State(initialValue: thread.replyNum > 0 ? thread.replyNum : -1)
         _onlyAuthor = State(initialValue: seeLz)
         _offline = State(initialValue: offline)
         // Opened at a floor, the replies go from the oldest.
@@ -170,10 +178,13 @@ struct ThreadDetailView: View {
     /// number — a page holds the same replies in each — but 推荐 has no
     /// pages to jump in, and a saved copy's pages run the other way 倒序.
     private var canJump: Bool {
-        (sortType == 0 || sortType == 1) && !(offline && sortType == 1)
+        (effectiveSort == 0 || effectiveSort == 1) && !(offline && effectiveSort == 1)
     }
+    /// The order the replies are in: the one asked for, unless the
+    /// server has no pick for this thread.
+    private var effectiveSort: Int { sortType == 2 && !hasPick ? 0 : sortType }
     private var sortName: String {
-        sortType == 2 ? "推荐" : sortType == 1 ? "倒序" : "正序"
+        effectiveSort == 2 ? "推荐" : effectiveSort == 1 ? "倒序" : "正序"
     }
     private var isThreadLiked: Bool { threadLikedOverride ?? current.hasAgree }
     /// The thread's like count, adjusted by a tap until the next reload re-reads it.
@@ -340,7 +351,7 @@ struct ThreadDetailView: View {
                 Menu {
                     sortPicker
                 } label: {
-                    Label("排序：\(sortName)", systemImage: sortType == 2 ? "flame" : "arrow.up.arrow.down")
+                    Label("排序：\(sortName)", systemImage: effectiveSort == 2 ? "flame" : "arrow.up.arrow.down")
                 }
                 Button {
                     jumpText = String(max(page, 1))
@@ -497,7 +508,7 @@ struct ThreadDetailView: View {
     /// server's pick to offer.
     private var sortPicker: some View {
         Picker("排序", selection: $sortType) {
-            if !offline {
+            if !offline, hasPick {
                 Text("推荐").tag(2)
             }
             Text("正序").tag(0)
@@ -805,7 +816,7 @@ struct ThreadDetailView: View {
                 sortPicker
             } label: {
                 HStack(spacing: 4) {
-                    if sortType == 2 {
+                    if effectiveSort == 2 {
                         Image(systemName: "flame.fill")
                     }
                     Text(sortName)
@@ -954,6 +965,7 @@ struct ThreadDetailView: View {
         guard !offline, sortType == 0, post.floor > ThreadHistory.firstFloors else { return }
         let thread = current
         let seeLz = onlyAuthor
+        let replies = knownReplies
         readPlaceTask?.cancel()
         readPlaceTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -961,7 +973,8 @@ struct ThreadDetailView: View {
             ThreadHistory.record(
                 thread: thread, forumName: forumName,
                 readPostId: post.id, readFloor: post.floor,
-                readSeeLz: seeLz, readInOrder: true
+                readSeeLz: seeLz, readInOrder: true,
+                replies: replies >= 0 ? replies : nil
             )
         }
     }
@@ -975,6 +988,7 @@ struct ThreadDetailView: View {
     /// or among the author's floors alone when the user is not the author,
     /// the list as shown has no place for it, so the note is plain.
     private func didSendReply(_ result: AddPostResult, replyTo: PostModel?) async {
+        if knownReplies >= 0 { knownReplies += 1 }
         if let replyTo {
             showToast("已回复")
             if expanded[replyTo.id] != nil || settings.subPostStyle != "classic" {
@@ -986,7 +1000,7 @@ struct ThreadDetailView: View {
             showToast("已回复")
             return
         }
-        let showsOwn = sortType != 2 && (!onlyAuthor || isOwnThread)
+        let showsOwn = effectiveSort != 2 && (!onlyAuthor || isOwnThread)
         guard showsOwn else {
             showToast("已回复")
             return
@@ -1109,7 +1123,7 @@ struct ThreadDetailView: View {
                 Task { await reload() }
             }
         }
-        let sort = sortOverride ?? sortType
+        let sort = sortOverride ?? effectiveSort
         let seeLz = seeLzOverride ?? onlyAuthor
         do {
             // Offline reads the saved pages, re-cut into pages of 15; online
@@ -1138,7 +1152,14 @@ struct ThreadDetailView: View {
             // The sort/scope changed while this page loaded: it belongs to
             // the old selection, so drop it — the pending reload refetches.
             guard loadGate.isCurrent(generation) else { return }
-            if let thread = result.thread, thread.id != 0 { threadInfo = thread }
+            if !offline, result.thread != nil { hasPick = result.hasPick }
+            if let thread = result.thread, thread.id != 0 {
+                threadInfo = thread
+                // With no list's copy to go by, one more, which some
+                // threads' lists tell.
+                let told = thread.replyNum + (self.thread.replyNum > 0 ? 0 : 1)
+                knownReplies = max(knownReplies, told)
+            }
             if let op = result.posts.first(where: { $0.floor == 1 }) { firstPost = op }
             totalPages = max(1, result.page.totalPage)
             if replacing {
@@ -1161,7 +1182,10 @@ struct ThreadDetailView: View {
             // number (正序） or by anchor （倒序） still goes forward.
             page = result.page.currentPage > 0 ? result.page.currentPage : max(page, requestedPage)
             if requestedPage == 1, anchorId == nil, !offline {
-                ThreadHistory.record(thread: current, forumName: forumName)
+                ThreadHistory.record(
+                    thread: current, forumName: forumName,
+                    replies: knownReplies >= 0 ? knownReplies : nil
+                )
             }
             hasMore = result.page.hasMore && !result.posts.isEmpty
         } catch {

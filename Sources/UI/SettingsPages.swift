@@ -982,6 +982,8 @@ struct BrowseSettingsView: View {
                     Text("正序").tag(0)
                     Text("倒序").tag(1)
                 }
+                Toggle("标记看过的帖子", isOn: $settings.markReadThreads)
+                    .disabled(!settings.recordThreadHistory)
             } header: {
                 Text("帖子")
             }

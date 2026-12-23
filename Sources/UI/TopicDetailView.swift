@@ -91,6 +91,7 @@ struct TopicDetailView: View {
                     } label: {
                         ThreadRowView(
                             thread: thread,
+                            markRead: true,
                             isLiked: rowActions.isLiked(thread),
                             onAgree: {
                                 Task {

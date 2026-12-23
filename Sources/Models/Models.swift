@@ -191,7 +191,9 @@ struct PageInfo: Hashable {
 struct ThreadSummary: Identifiable, Hashable {
     let id: Int64
     let title: String
-    let replyNum: Int
+    /// Mutable on purpose: the thread page's count takes in the first
+    /// floor, which lists leave out, so the decoder takes one off it.
+    var replyNum: Int
     let viewNum: Int
     let agreeNum: Int
     let commentNum: Int
@@ -449,6 +451,9 @@ struct ThreadPage {
     let forum: ForumSummary?
     let posts: [PostModel]
     let page: PageInfo
+    /// Whether the server has a pick （推荐） of this thread's replies;
+    /// without one, asking for it gives them oldest first.
+    var hasPick: Bool = true
 }
 
 /// A forum's page: its header, the threads and where the list is.

@@ -13,6 +13,25 @@ final class OolongAPI {
     private let counterLock = NSLock()
     private var pageRequests = 0
 
+    /// The threads the server was found to have no pick （推荐） of replies
+    /// for: asking for it there gives the first page oldest first and the
+    /// pages after it empty, so they are read oldest first throughout.
+    private var withoutPick: Set<Int64> = []
+
+    /// The order a thread is read in: oldest first in place of a pick the
+    /// server doesn't have for it.
+    private func orderOf(threadId: Int64, sortType: Int) -> Int {
+        counterLock.lock()
+        defer { counterLock.unlock() }
+        return sortType == 2 && withoutPick.contains(threadId) ? 0 : sortType
+    }
+
+    private func notePick(threadId: Int64, hasPick: Bool) {
+        counterLock.lock()
+        defer { counterLock.unlock() }
+        if hasPick { withoutPick.remove(threadId) } else { withoutPick.insert(threadId) }
+    }
+
     private func nextPageRequest() -> Int {
         counterLock.lock()
         defer { counterLock.unlock() }
@@ -165,17 +184,25 @@ final class OolongAPI {
         postId: Int64 = 0,
         back: Bool = false
     ) async throws -> ThreadPage {
-        let cacheKey = CacheKey.posts(thread: threadId, page: page, sort: sortType, onlyAuthor: seeLz,
+        let sort = orderOf(threadId: threadId, sortType: sortType)
+        // Left to the server, the first page would come oldest first in
+        // place of its pick, so 推荐 asks for it by number.
+        let page = sort == 2 && postId == 0 ? max(1, page) : page
+        let cacheKey = CacheKey.posts(thread: threadId, page: page, sort: sort, onlyAuthor: seeLz,
                                       account: accountTag)
         // An anchored page is not the numbered page the cache key names, so it
         // neither reads nor writes the page cache.
         if postId == 0, !refresh, let cached = CacheStore.shared.loadFresh(cacheKey) {
-            let page = PbDecode.threadPage([UInt8](cached), sortType: sortType)
-            if !page.posts.isEmpty { return page }
+            let page = PbDecode.threadPage([UInt8](cached), sortType: sort)
+            if !page.posts.isEmpty {
+                if page.thread != nil { notePick(threadId: threadId, hasPick: page.hasPick) }
+                return page
+            }
         }
 
-        let bytes = try await client.postProtobuf(.proto, path: "c/f/pb/page?cmd=302001&format=protobuf", message: threadPageMessage(threadId: threadId, forumId: forumId, page: page, seeLz: seeLz, sortType: sortType, lastPostId: lastPostId, postId: postId, back: back), fields: params.stokenField())
-        let page = PbDecode.threadPage(bytes, sortType: sortType)
+        let bytes = try await client.postProtobuf(.proto, path: "c/f/pb/page?cmd=302001&format=protobuf", message: threadPageMessage(threadId: threadId, forumId: forumId, page: page, seeLz: seeLz, sortType: sort, lastPostId: lastPostId, postId: postId, back: back), fields: params.stokenField())
+        let page = PbDecode.threadPage(bytes, sortType: sort)
+        if page.thread != nil { notePick(threadId: threadId, hasPick: page.hasPick) }
         if postId == 0, !page.posts.isEmpty {
             CacheStore.shared.store(Data(bytes), for: cacheKey)
         }

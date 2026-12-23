@@ -135,6 +135,30 @@ final class GroupBTests: XCTestCase {
         XCTAssertFalse(PbDecode.threadPage(threadPageBytes(floors: [1, 2], hasMore: false)).page.hasMore)
     }
 
+    func testThreadPagePickAndReplyCount() {
+        func bytes(sortTypes: [Int]) -> [UInt8] {
+            var thread = ProtoWriter()
+            thread.int64(1, 42)
+            thread.int32(4, 8)   // reply_num, first floor included
+            var data = ProtoWriter()
+            data.message(8, thread.data)
+            for sortType in sortTypes {
+                var sort = ProtoWriter()
+                sort.int32(1, Int32(sortType))
+                data.message(49, sort.data)
+            }
+            var outer = ProtoWriter()
+            outer.message(2, data.data)
+            return outer.data
+        }
+        // No sort list, or one holding 推荐 (2): the server has its pick.
+        XCTAssertTrue(PbDecode.threadPage(bytes(sortTypes: [])).hasPick)
+        XCTAssertTrue(PbDecode.threadPage(bytes(sortTypes: [0, 1, 2])).hasPick)
+        XCTAssertFalse(PbDecode.threadPage(bytes(sortTypes: [0, 1])).hasPick)
+        // The page counts the first floor, lists don't.
+        XCTAssertEqual(PbDecode.threadPage(bytes(sortTypes: [])).thread?.replyNum, 7)
+    }
+
     // MARK: - thread_sort migration
 
     func testThreadSortMigratesDescSwitch() {

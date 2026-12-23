@@ -710,6 +710,7 @@ struct ForumThreadListView: View {
             } else {
                 ThreadRowView(
                 thread: thread,
+                markRead: true,
                 onOpenImage: { index in
                     viewerRequest = ViewerRequest(
                         images: thread.previewImages,
@@ -1117,6 +1118,9 @@ struct ForumHeaderView: View {
 /// prefix in the title, not a badge; the view count is gone.
 struct ThreadRowView: View {
     let thread: ThreadSummary
+    /// Whether to show that the thread was read before, and what is new
+    /// in it since.
+    var markRead: Bool = false
     var onOpenImage: ((Int) -> Void)?
     /// Whether the thread shows as liked: the server's hasAgree, flipped by a tap
     /// on this row's like button since the list last loaded.
@@ -1132,6 +1136,13 @@ struct ThreadRowView: View {
     var onDislikeFallback: (() -> Void)? = nil
     var onBlockForum: (() -> Void)? = nil
     var onKeywordAdded: ((String) -> Void)? = nil
+
+    @ObservedObject private var readThreads = ReadThreadsStore.shared
+
+    /// How many replies came since the thread was read; nil unread.
+    private var newReplies: Int? {
+        markRead ? readThreads.mark(threadId: thread.id, replyCount: thread.replyNum) : nil
+    }
 
     /// The like count as shown: the server's number, moved by one when this row's
     /// like button flipped the state away from what the server said.
@@ -1199,7 +1210,8 @@ struct ThreadRowView: View {
                         .font(.system(size: 14, weight: .medium))
                         .lineLimit(1)
                 }
-                Text(thread.createdDate.relativeDescription)
+                (Text(thread.createdDate.relativeDescription)
+                    + (newReplies.flatMap { $0 > 0 ? Text(" · 新增 \($0.abbreviated) 条").foregroundColor(OolongTheme.accentText).fontWeight(.medium) : nil } ?? Text("")))
                     .font(.system(size: 12))
                     .foregroundStyle(OolongTheme.secondaryText)
                 Spacer()
@@ -1215,12 +1227,14 @@ struct ThreadRowView: View {
             // Text and works on iOS 16.
             (thread.isGood ? Text("精 ").foregroundColor(OolongTheme.emphasis) : Text(""))
                 + Text(thread.title.isEmpty ? "（无标题）" : thread.title)
+                    .foregroundColor(newReplies != nil ? OolongTheme.secondaryText : Color.primary)
             )
             .font(.system(size: 16, weight: .bold))
             .lineLimit(2)
 
             if thread.hasPreview {
                 EmoticonText(contents: thread.abstracts, font: .system(size: 15), selectable: false)
+                    .foregroundStyle(newReplies != nil ? OolongTheme.secondaryText : Color.primary)
                     .lineLimit(3)
             }
 

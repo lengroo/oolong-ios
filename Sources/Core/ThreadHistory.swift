@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /// One thread the user opened, remembered the way the Android app's ThreadHistory does —
 /// the thread, the forum it is in, who wrote it, and when it was last opened.
@@ -21,6 +22,9 @@ struct ThreadHistoryEntry: Codable, Identifiable, Hashable {
     var readFloor: Int? = nil
     var readSeeLz: Bool? = nil
     var readInOrder: Bool? = nil
+    /// How many replies the thread had when last read, for marking it in
+    /// lists; nil on entries saved before it was kept.
+    var replies: Int? = nil
 
     var id: Int64 { threadId }
 
@@ -57,7 +61,8 @@ enum ThreadHistory {
     static func record(
         thread: ThreadSummary, forumName: String,
         readPostId: Int64? = nil, readFloor: Int? = nil,
-        readSeeLz: Bool? = nil, readInOrder: Bool? = nil
+        readSeeLz: Bool? = nil, readInOrder: Bool? = nil,
+        replies: Int? = nil
     ) {
         guard thread.id != 0, !thread.title.isEmpty else { return }
         guard SettingsStore.shared.recordThreadHistory else { return }
@@ -80,9 +85,13 @@ enum ThreadHistory {
             readPostId: movesPlace ? readPostId : kept?.readPostId,
             readFloor: movesPlace ? readFloor : kept?.readFloor,
             readSeeLz: movesPlace ? (readSeeLz ?? false) : kept?.readSeeLz,
-            readInOrder: movesPlace ? true : kept?.readInOrder
+            readInOrder: movesPlace ? true : kept?.readInOrder,
+            // The most replies known of, so a later visit that knows fewer
+            // does not make the ones between look new again.
+            replies: [kept?.replies, replies].compactMap { $0 }.max()
         ), at: 0)
         save(Array(entries.prefix(limit)))
+        ReadThreadsStore.shared.refresh()
     }
 
     /// Where reading this thread in order last stopped, when it got past the
@@ -99,15 +108,49 @@ enum ThreadHistory {
 
     static func remove(_ entry: ThreadHistoryEntry) {
         save(load().filter { $0.threadId != entry.threadId })
+        ReadThreadsStore.shared.refresh()
     }
 
     static func clear() {
         UserDefaults.standard.removeObject(forKey: key)
+        ReadThreadsStore.shared.refresh()
     }
 
     private static func save(_ entries: [ThreadHistoryEntry]) {
         if let data = try? JSONEncoder().encode(entries) {
             UserDefaults.standard.set(data, forKey: key)
         }
+    }
+}
+
+/// The threads read before, by the browsing history, for lists to mark:
+/// how many replies each had then, -1 when unknown. Rows gate it on the
+/// 标记看过的帖子 and 保存浏览记录 settings themselves.
+final class ReadThreadsStore: ObservableObject {
+    static let shared = ReadThreadsStore()
+
+    @Published private(set) var replies: [Int64: Int] = [:]
+
+    private init() { refresh() }
+
+    func refresh() {
+        let loaded = Dictionary(
+            ThreadHistory.load().map { ($0.threadId, $0.replies ?? -1) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        if Thread.isMainThread {
+            replies = loaded
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.replies = loaded }
+        }
+    }
+
+    /// That a thread in a list was read before, and how many replies it
+    /// got since; nil while it wasn't read or marking is off.
+    func mark(threadId: Int64, replyCount: Int) -> Int? {
+        let settings = SettingsStore.shared
+        guard settings.markReadThreads, settings.recordThreadHistory,
+              let known = replies[threadId] else { return nil }
+        return known < 0 ? 0 : max(0, replyCount - known)
     }
 }

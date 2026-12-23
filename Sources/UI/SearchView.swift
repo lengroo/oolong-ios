@@ -6,6 +6,7 @@ import SwiftUI
 /// tab: it adds a close button, since there is no tab to go back to.
 struct SearchView: View {
     @ObservedObject private var settings = SettingsStore.shared
+    @ObservedObject private var readThreads = ReadThreadsStore.shared
     @ObservedObject private var router = Router.shared
     @Environment(\.heroNamespace) private var heroNamespace
     var onClose: (() -> Void)? = nil
@@ -273,9 +274,11 @@ struct SearchView: View {
     }
 
     private func searchThreadRow(_ item: SearchedThread) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        let newReplies = readThreads.mark(threadId: item.threadId, replyCount: item.replyNum)
+        return VStack(alignment: .leading, spacing: 5) {
             Text(item.title.isEmpty ? "（无标题）" : item.title)
                 .font(.subheadline.weight(.semibold))
+                .foregroundStyle(newReplies != nil ? OolongTheme.secondaryText : Color.primary)
                 .lineLimit(2)
             if !item.content.isEmpty {
                 Text(item.content)
@@ -304,7 +307,8 @@ struct SearchView: View {
                     Text("\(item.replyNum) 回复")
                 }
                 Spacer()
-                Text(item.timeText)
+                (Text(item.timeText)
+                    + (newReplies.flatMap { $0 > 0 ? Text(" · 新增 \($0.abbreviated) 条").foregroundColor(OolongTheme.accentText).fontWeight(.medium) : nil } ?? Text("")))
             }
             .font(.caption2)
             .foregroundStyle(OolongTheme.secondaryText)

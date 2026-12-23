@@ -956,9 +956,15 @@ struct ExploreRow: View {
     // that does not observe it keeps the old accent after a theme switch
     // until something else re-renders it.
     @ObservedObject private var settings = SettingsStore.shared
+    @ObservedObject private var readThreads = ReadThreadsStore.shared
 
     /// Whether the keyword sheet from the row menu is open.
     @State private var showKeywordSheet = false
+
+    /// How many replies came since the thread was read; nil unread.
+    private var newReplies: Int? {
+        readThreads.mark(threadId: thread.id, replyCount: thread.replyNum)
+    }
 
     /// The like count as shown: the server's number, moved by one when this row's
     /// like button flipped the state away from what the server said.
@@ -977,12 +983,14 @@ struct ExploreRow: View {
                             .lineLimit(1)
                         // The time under the name: the last reply when the feed says the
                         // thread was replied to after it was posted, else the post time.
-                        Text(thread.displayTimeText)
+                        (Text(thread.displayTimeText)
+                            + (newReplies.flatMap { $0 > 0 ? Text(" · 新增 \($0.abbreviated) 条").foregroundColor(OolongTheme.accentText).fontWeight(.medium) : nil } ?? Text("")))
                             .font(.system(size: 12))
                             .foregroundStyle(OolongTheme.secondaryText)
                     }
                 } else {
-                    Text(thread.displayTimeText)
+                    (Text(thread.displayTimeText)
+                        + (newReplies.flatMap { $0 > 0 ? Text(" · 新增 \($0.abbreviated) 条").foregroundColor(OolongTheme.accentText).fontWeight(.medium) : nil } ?? Text("")))
                         .font(.system(size: 12))
                         .foregroundStyle(OolongTheme.secondaryText)
                 }
@@ -1015,9 +1023,11 @@ struct ExploreRow: View {
 
             Text(thread.title.isEmpty ? "（无标题）" : thread.title)
                 .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(newReplies != nil ? OolongTheme.secondaryText : Color.primary)
                 .lineLimit(2)
             if thread.hasPreview {
                 EmoticonText(contents: thread.abstracts, font: .system(size: 15), selectable: false)
+                    .foregroundStyle(newReplies != nil ? OolongTheme.secondaryText : Color.primary)
                     .lineLimit(3)
             }
             // A video thread shows its cover instead of the pictures, the way
