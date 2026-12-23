@@ -1368,8 +1368,9 @@ enum PbDecode {
             thread?.forumAvatar = forum.avatar
         }
         // The page counts the first floor too, which lists don't.
-        if thread != nil {
-            thread?.replyNum = max(0, (thread?.replyNum ?? 0) - 1)
+        if var updated = thread {
+            updated.replyNum = max(0, updated.replyNum - 1)
+            thread = updated
         }
         // A page of only adverts is not the end of the thread: has_more stands
         // while the page carried anything past the opening post, even when
