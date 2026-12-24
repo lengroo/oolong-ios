@@ -238,6 +238,19 @@ struct ForumThreadListView: View {
 
         .modifier(PushDepthReporter())
     }
+    /// The forum's web address for sharing. Built with URLComponents so
+    /// the (usually Chinese) forum name is percent-encoded: on iOS 16
+    /// URL(string:) returns nil for an unencoded name, and force-unwrapping
+    /// it crashed the moment a forum page opened (issue #2).
+    private var forumShareURL: URL? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "tieba.baidu.com"
+        components.path = "/f"
+        components.queryItems = [URLQueryItem(name: "kw", value: forumName)]
+        return components.url
+    }
+
     /// The thread list, split out of `body` so the type checker can
     /// handle each piece in reasonable time.
     @ToolbarContentBuilder
@@ -250,8 +263,10 @@ struct ForumThreadListView: View {
                     Label("查看吧规", systemImage: "doc.text")
                 }
                 .disabled(forum == nil)
-                ShareLink(item: URL(string: "https://tieba.baidu.com/f?kw=\(forumName)")!) {
-                    Label("分享", systemImage: "square.and.arrow.up")
+                if let forumShareURL {
+                    ShareLink(item: forumShareURL) {
+                        Label("分享", systemImage: "square.and.arrow.up")
+                    }
                 }
                 if following {
                     Button(role: .destructive) {
