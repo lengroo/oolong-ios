@@ -1,0 +1,97 @@
+name: iOS (Linux trial)
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-unsigned-ipa-linux:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore bundled emoticons and app icon
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/emoticons
+          base64 -d Resources/Emoticons/emoticons.tar.gz.b64 > /tmp/emoticons.tar.gz
+          tar -xzf /tmp/emoticons.tar.gz -C /tmp/emoticons
+          for png in /tmp/emoticons/*.png; do
+            name=$(basename "$png" .png)
+            dest="Resources/Assets.xcassets/${name}.imageset/${name}.png"
+            test -d "Resources/Assets.xcassets/${name}.imageset" || { echo "::error::missing imageset for $name"; exit 1; }
+            cp "$png" "$dest"
+          done
+          count=$(ls Resources/Assets.xcassets/image_emoticon*.imageset/*.png | wc -l | tr -d ' ')
+          echo "emoticon pngs: $count"
+          test "$count" -eq 80 || { echo "::error::expected 80 emoticon pngs, got $count"; exit 1; }
+          if test -f Resources/AppIcon/icon-1024.png.b64; then
+            base64 -d Resources/AppIcon/icon-1024.png.b64 > Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+            test -s Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+            echo "app icon restored from bundle"
+          fi
+          count=$(find Sources -name '*.swift' | wc -l | tr -d ' ')
+          echo "swift files: $count"
+          test "$count" -gt 30
+
+      - name: Generate project and archive without signing (iDroid guest)
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@4128c13e6344aef00dc7abdf9978a994eb312c2b
+        with:
+          prepare-swiftpm: "false"
+          timeout: "2700"
+          command: |
+            set -euo pipefail
+            cd /work/workspace
+            xcodebuild -version
+            swift --version
+            curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+            mkdir -p /tmp/xcodegen && unzip -oq /tmp/xcodegen.zip -d /tmp/xcodegen
+            XG=$(find /tmp/xcodegen -name xcodegen -type f | head -1)
+            echo "xcodegen: $XG"
+            chmod +x "$XG"
+            "$XG" --version
+            "$XG" generate
+            ls -d Oolong.xcodeproj
+            xcodebuild -list -project Oolong.xcodeproj
+            mkdir -p build
+            xcodebuild \
+              -project Oolong.xcodeproj \
+              -scheme Oolong \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -archivePath build/Oolong.xcarchive \
+              -derivedDataPath build/DerivedData \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              DEVELOPMENT_TEAM="" \
+              archive 2>&1 | tee build-archive.log
+
+      - name: Keep the build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-linux
+          path: build-archive.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Pack the unsigned ipa
+        run: |
+          set -euo pipefail
+          mkdir -p build/Payload
+          cp -R build/Oolong.xcarchive/Products/Applications/Oolong.app build/Payload/
+          cd build
+          zip -qry Oolong-unsigned.ipa Payload
+          ls -lh Oolong-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Oolong-unsigned-ipa-linux
+          path: build/Oolong-unsigned.ipa
+          if-no-files-found: error
