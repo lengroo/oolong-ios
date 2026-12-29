@@ -7,8 +7,8 @@ enum JSONBody {
         (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
-    static func string(_ any: Any?) -> String {
-        switch any {
+    static func string(_ raw: Any?) -> String {
+        switch raw {
         case let value as String: return value
         case let value as NSNumber: return value.stringValue
         case let value as Double: return String(Int(value))
@@ -16,8 +16,8 @@ enum JSONBody {
         }
     }
 
-    static func int(_ any: Any?) -> Int {
-        switch any {
+    static func int(_ raw: Any?) -> Int {
+        switch raw {
         case let value as String: return Int(value) ?? 0
         case let value as NSNumber: return value.intValue
         case let value as Double: return Int(value)
@@ -25,8 +25,8 @@ enum JSONBody {
         }
     }
 
-    static func int64(_ any: Any?) -> Int64 {
-        switch any {
+    static func int64(_ raw: Any?) -> Int64 {
+        switch raw {
         case let value as String: return Int64(value) ?? 0
         case let value as NSNumber: return value.int64Value
         case let value as Double: return Int64(value)
@@ -34,12 +34,12 @@ enum JSONBody {
         }
     }
 
-    static func bool(_ any: Any?) -> Bool {
-        int(any) != 0
+    static func bool(_ raw: Any?) -> Bool {
+        int(raw) != 0
     }
 
-    static func array(_ any: Any?) -> [[String: Any]] {
-        (any as? [[String: Any]]) ?? []
+    static func array(_ raw: Any?) -> [[String: Any]] {
+        (raw as? [[String: Any]]) ?? []
     }
 }
 
