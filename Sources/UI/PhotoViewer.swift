@@ -482,7 +482,7 @@ struct PhotoViewer: View {
                         bottomBar
                     }
                     // Controls fade with the distance dragged toward closing.
-                    .opacity(chromeVisible ? max(0, 1 - dismissOffset.height / 240) : 0)
+                    .opacity(chromeVisible ? max(0.0, 1.0 - Double(dismissOffset.height) / 240.0) : 0)
                     .allowsHitTesting(chromeVisible && !dismissActive)
                     .animation(chromeVisible ? OolongMotion.fadeIn : OolongMotion.fadeOut, value: chromeVisible)
                 }

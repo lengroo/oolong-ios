@@ -533,7 +533,7 @@ struct UserProfileView: View {
             errorMessage = nil
         } catch {
             // What was there stays, so a word says it is not new
-            errorMessage = existing.isEmpty
+            errorMessage = (postsByTab[tab] ?? []).isEmpty
                 ? error.localizedDescription
                 : "刷新失败：\(error.userMessage)"
         }
