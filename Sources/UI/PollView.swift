@@ -147,7 +147,7 @@ struct PollView: View {
             errorMessage = nil
             await onVoted()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = "无法投票：\(error.userMessage)"
         }
     }
 }

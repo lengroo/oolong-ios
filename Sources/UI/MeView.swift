@@ -33,6 +33,13 @@ struct MeView: View {
         return nil
     }
 
+    /// What the account's own profile currently says, as one comparable
+    /// mark: an edit changes it, and the header follows.
+    private var ownProfileMark: String {
+        guard let user = account.user else { return "" }
+        return [user.nameShow, user.portrait, user.intro, String(user.sex)].joined(separator: "\n")
+    }
+
     /// The latest browsed thread, for the 浏览记录 card's subtitle.
     private var latestHistoryTitle: String {
         ThreadHistory.load().first?.title ?? ""
@@ -110,6 +117,16 @@ struct MeView: View {
             .task {
                 await account.refreshUser()
                 await loadStats()
+            }
+            // Edited on the profile page, this page shows it on coming
+            // back instead of the copy loadStats fetched earlier.
+            .onChange(of: ownProfileMark) { _ in
+                guard var stats = statsUser, let edited = account.user else { return }
+                stats.nameShow = edited.nameShow
+                stats.intro = edited.intro
+                stats.sex = edited.sex
+                stats.portrait = edited.portrait
+                statsUser = stats
             }
             // The floating bar only shows on a tab page: report how deep
             // this tab's stack is, so RootView can slide the bar away.

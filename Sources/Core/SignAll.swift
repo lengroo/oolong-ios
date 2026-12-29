@@ -15,9 +15,9 @@ enum SignAll {
 
         var summary: String {
             if signed == 0 && failed == 0 && skipped > 0 { return "今天已经签过 \(skipped) 个吧" }
-            var parts = ["签到成功 \(signed) 个吧"]
+            var parts = ["已签到 \(signed) 个吧"]
             if skipped > 0 { parts.append("跳过已签 \(skipped)") }
-            if failed > 0 { parts.append("失败 \(failed)") }
+            if failed > 0 { parts.append("无法签到 \(failed) 个") }
             return parts.joined(separator: "，")
         }
     }

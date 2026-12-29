@@ -248,3 +248,43 @@ enum TiebaErrorReader {
         }
     }
 }
+
+/// The error as the user should read it (upstream userMessage): a lost
+/// connection says so, a signed-out server answer says so, the server's own
+/// words stand, and anything else is unknown — never a technical message.
+extension Error {
+    var isNetworkError: Bool {
+        if let urlError = self as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut,
+                 .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+                 .internationalRoamingOff, .dataNotAllowed, .callIsActive:
+                return true
+            default: return false
+            }
+        }
+        return false
+    }
+
+    /// Whether only signing in again mends it.
+    var isSignedOutError: Bool {
+        if let client = self as? TiebaClientError {
+            switch client { case .notLoggedIn, .sessionExpired: return true; default: return false }
+        }
+        if let server = self as? TiebaServerError { return server.message.contains("未登录") }
+        return false
+    }
+
+    var userMessage: String {
+        if isNetworkError { return "无法连接网络" }
+        if isSignedOutError { return "还没有登录" }
+        if let server = self as? TiebaServerError {
+            return server.message.isEmpty ? "未知错误" : server.errorDescription ?? server.message
+        }
+        if let localized = self as? LocalizedError, let text = localized.errorDescription, !text.isEmpty,
+           text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains(Int($0.value)) }) {
+            return text
+        }
+        return "未知错误"
+    }
+}

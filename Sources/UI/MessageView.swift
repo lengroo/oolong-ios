@@ -65,6 +65,8 @@ struct MessageView: View {
     // theme switch until something else re-rendered it.
     @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var router = Router.shared
+    @EnvironmentObject private var account: AccountModel
+    @State private var showLogin = false
 
     init(mode: Mode = .replyMe) {
         self.mode = mode
@@ -91,6 +93,22 @@ struct MessageView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
+            // All of it is about an account: signed out, the tab offers
+            // signing in rather than entries that lead nowhere.
+            if !account.isSignedIn {
+                EmptyHint(
+                    title: "还没有登录",
+                    systemImage: "person.crop.circle",
+                    detail: "登录后查看私信、回复和提到你的帖子",
+                    actionTitle: "登录",
+                    action: { showLogin = true }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(OolongTheme.background)
+                .sheet(isPresented: $showLogin) {
+                    WebLoginView().environmentObject(account)
+                }
+            } else {
             List {
                 Section {
                     HStack {
@@ -208,6 +226,7 @@ struct MessageView: View {
                 }
             }
             .animation(OolongMotion.page, value: selectedThread != nil)
+            }
         }
         // Pages slide on upstream's page spring (Motion.page: damping 1, 0.35s),
         // not the system's ease — the push and the pop both follow it.

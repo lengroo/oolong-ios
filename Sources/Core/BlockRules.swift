@@ -137,13 +137,27 @@ final class BlockRuleStore: ObservableObject {
         Set(lhs.map { normalize($0) }) == Set(rhs.map { normalize($0) })
     }
 
-    /// A 防剧透 rule: the keyword is blocked for 7 days, then the rule expires on its own.
-    func addSpoiler(keyword: String) {
+    /// A 防剧透 rule: the keyword is blocked for 7 days, then the rule
+    /// expires on its own. Returns the rule as stored, so the caller can
+    /// offer to take it back.
+    @discardableResult
+    func addSpoiler(keyword: String) -> BlockRule? {
         add(keyword: keyword, expiresAt: Date().addingTimeInterval(7 * 24 * 60 * 60))
+        let cleaned = cleanedValues([keyword])
+        return rules.first { sameValues($0.values, cleaned) }
     }
 
     func remove(_ rule: BlockRule) {
         rules.removeAll { $0.id == rule.id }
+        persist()
+    }
+
+    /// Puts rules a deletion took out back, as they were — the undo for
+    /// clearing the expired ones.
+    func restore(_ restored: [BlockRule]) {
+        for rule in restored where !rules.contains(where: { $0.id == rule.id }) {
+            rules.append(rule)
+        }
         persist()
     }
 

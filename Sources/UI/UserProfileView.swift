@@ -60,6 +60,7 @@ struct UserProfileView: View {
     @State private var showEdit = false
     @State private var viewerRequest: ViewerRequest?
     @State private var copiedID = false
+    @State private var toast: PendingToast?
 
     init(uid: Int64) {
         self.uid = uid
@@ -269,6 +270,7 @@ struct UserProfileView: View {
                 }
             }
         }
+        .actionToast($toast)
         .modifier(PushDepthReporter())
     }
 
@@ -474,9 +476,14 @@ struct UserProfileView: View {
             withAnimation(OolongMotion.settle) { profile = freshProfile }
             isFollowing = profile?.isFriend ?? false
             await loadBlockState()
-            errorMessage = nil
+            if errorMessage?.hasPrefix("屏蔽设置") != true {
+                errorMessage = nil
+            }
         } catch {
-            errorMessage = error.localizedDescription
+            // The profile there stays, so a word says it is not new
+            errorMessage = profile == nil
+                ? error.localizedDescription
+                : "刷新失败：\(error.userMessage)"
         }
         postsByTab = [:]
         pageByTab = [:]
@@ -525,7 +532,10 @@ struct UserProfileView: View {
             }
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            // What was there stays, so a word says it is not new
+            errorMessage = existing.isEmpty
+                ? error.localizedDescription
+                : "刷新失败：\(error.userMessage)"
         }
     }
 
@@ -547,15 +557,23 @@ struct UserProfileView: View {
             forumsError = false
         } catch {
             forumsError = true
-            errorMessage = error.localizedDescription
+            errorMessage = forums.isEmpty
+                ? error.localizedDescription
+                : "刷新失败：\(error.userMessage)"
         }
     }
 
     /// Whether this account blocks the person, from c/u/user/getUserBlackInfo.
+    /// When it doesn't load, why is said where the retry is, instead of the
+    /// menu quietly offering the wrong action.
     private func loadBlockState() async {
-        guard account.isSignedIn, uid != 0 else { return }
-        guard let info = try? await FormAPI.shared.blackInfo(targetUid: uid) else { return }
-        isBlocked = info.follow || info.interact || info.chat
+        guard account.isSignedIn, uid != 0, !isSelf else { return }
+        do {
+            let info = try await FormAPI.shared.blackInfo(targetUid: uid)
+            isBlocked = info.follow || info.interact || info.chat
+        } catch {
+            errorMessage = "屏蔽设置没加载出来：\(error.userMessage)"
+        }
     }
 
     private func toggleBlock() async {
@@ -566,8 +584,16 @@ struct UserProfileView: View {
             let barred = !isBlocked
             try await FormAPI.shared.setBlack(targetUid: uid, follow: barred, interact: barred, chat: barred)
             isBlocked = barred
+            if barred {
+                // Hiding a user can be undone where it was done
+                toast = PendingToast(
+                    text: "已屏蔽这个人",
+                    buttonTitle: "撤销",
+                    action: { Task { await toggleBlock() } }
+                )
+            }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = "屏蔽设置没保存：\(error.userMessage)"
         }
     }
 

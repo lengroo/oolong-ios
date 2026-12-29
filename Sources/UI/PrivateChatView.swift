@@ -177,6 +177,7 @@ struct PrivateChatView: View {
     @State private var pickedItem: PhotosPickerItem?
     @State private var pickedImage: UIImage?
     @State private var viewerRequest: ViewerRequest?
+    @State private var toast: PendingToast?
 
     private var chat: PrivateChat? { store.chat(peerId: peerId) }
     private var messages: [PrivateMessageItem] { store.messages(peerId: peerId) }
@@ -260,6 +261,7 @@ struct PrivateChatView: View {
 
             inputBar
         }
+        .actionToast($toast, bottomPadding: 76)
         .fullScreenCover(item: $viewerRequest) { request in
             PhotoViewer(images: request.images, startIndex: request.startIndex)
         }
@@ -422,6 +424,13 @@ struct PrivateChatView: View {
                                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                             )
                             .foregroundStyle(message.fromMe ? Color.white : Color.primary)
+                            .contextMenu {
+                                Button {
+                                    UIPasteboard.general.string = message.text
+                                } label: {
+                                    Label("复制", systemImage: "doc.on.doc")
+                                }
+                            }
                     }
                     if message.id == readReceiptId {
                         Text("已读")
@@ -440,25 +449,68 @@ struct PrivateChatView: View {
             VStack(alignment: .trailing, spacing: 3) {
                 HStack(spacing: 6) {
                     if item.failed {
+                        // The button beside a failed message shows that it
+                        // sends again; the line under it says why it failed.
                         Button {
                             Task { await store.resend(recordId: item.recordId) }
                         } label: {
-                            Image(systemName: "exclamationmark.circle.fill")
-                                .foregroundStyle(.red)
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(OolongTheme.accentText)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Circle())
                         }
-                        .accessibilityLabel("重发")
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("重新发送")
                     } else {
                         ProgressView().controlSize(.small)
                     }
                     outboxContent(item)
+                        .contextMenu {
+                            if item.failed {
+                                Button {
+                                    Task { await store.resend(recordId: item.recordId) }
+                                } label: {
+                                    Label("重新发送", systemImage: "arrow.clockwise")
+                                }
+                            }
+                            if !item.isPicture, !item.text.isEmpty {
+                                Button {
+                                    UIPasteboard.general.string = item.text
+                                } label: {
+                                    Label("复制", systemImage: "doc.on.doc")
+                                }
+                            }
+                            if item.failed {
+                                Button(role: .destructive) {
+                                    deleteFailed(item)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
                 }
-                if item.failed, let reason = item.reason, !reason.isEmpty {
-                    Text(reason)
+                if item.failed {
+                    Text(item.reason.map { "无法发送：\($0)" } ?? "无法发送")
                         .font(.caption2)
                         .foregroundStyle(OolongTheme.errorText)
+                        .multilineTextAlignment(.trailing)
                 }
             }
         }
+    }
+
+    /// Takes a failed message out, with a way to have it back: undo puts
+    /// it where it was, and only letting the note go deletes its picture.
+    private func deleteFailed(_ item: PrivateOutboxItem) {
+        guard let deleted = store.deleteFailed(recordId: item.recordId) else { return }
+        toast?.onExpire?()
+        toast = PendingToast(
+            text: "已删除",
+            buttonTitle: "撤销",
+            action: { store.putBack(deleted) },
+            onExpire: { store.forget(deleted) }
+        )
     }
 
     @ViewBuilder

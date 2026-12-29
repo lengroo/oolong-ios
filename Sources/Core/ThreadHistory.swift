@@ -111,8 +111,37 @@ enum ThreadHistory {
         ReadThreadsStore.shared.refresh()
     }
 
-    static func clear() {
-        UserDefaults.standard.removeObject(forKey: key)
+    /// Deletes the entries for [threadIds], returning them as they were
+    /// so 撤销 can put them back.
+    @discardableResult
+    static func delete(threadIds: [Int64]) -> [ThreadHistoryEntry] {
+        let entries = load()
+        let deleted = entries.filter { threadIds.contains($0.threadId) }
+        save(entries.filter { !threadIds.contains($0.threadId) })
+        ReadThreadsStore.shared.refresh()
+        return deleted
+    }
+
+    /// Deletes the visits from [since] on, or all of them when it is nil,
+    /// returning them so 撤销 can put them back.
+    @discardableResult
+    static func clear(since: Date? = nil) -> [ThreadHistoryEntry] {
+        let entries = load()
+        let deleted = since.map { cutoff in entries.filter { $0.visitedAt >= cutoff } } ?? entries
+        save(entries.filter { entry in !deleted.contains { $0.threadId == entry.threadId } })
+        ReadThreadsStore.shared.refresh()
+        return deleted
+    }
+
+    /// Puts deleted visits back as they were, but for threads visited
+    /// again since — those keep the newer visit.
+    static func restore(_ deleted: [ThreadHistoryEntry]) {
+        var entries = load()
+        for entry in deleted where !entries.contains(where: { $0.threadId == entry.threadId }) {
+            entries.append(entry)
+        }
+        entries.sort { $0.visitedAt > $1.visitedAt }
+        save(Array(entries.prefix(limit)))
         ReadThreadsStore.shared.refresh()
     }
 

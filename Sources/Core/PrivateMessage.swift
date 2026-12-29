@@ -1352,6 +1352,29 @@ final class PrivateMessageStore: ObservableObject {
         await deliver(data.outbox[index])
     }
 
+    /// Takes a message that failed out of the conversation. It can be
+    /// `putBack` until `forget` lets go of its picture; nil when it is
+    /// not waiting any more (sent, or still sending).
+    func deleteFailed(recordId: Int64) -> PrivateOutboxItem? {
+        guard let index = data.outbox.firstIndex(where: { $0.recordId == recordId }),
+              data.outbox[index].failed else { return nil }
+        let item = data.outbox.remove(at: index)
+        persist()
+        return item
+    }
+
+    /// Puts a message `deleteFailed` took out back where it was.
+    func putBack(_ item: PrivateOutboxItem) {
+        guard !data.outbox.contains(where: { $0.recordId == item.recordId }) else { return }
+        data.outbox.append(item)
+        persist()
+    }
+
+    /// Deletes the picture a message `deleteFailed` took out was to send.
+    func forget(_ item: PrivateOutboxItem) {
+        deleteWaitingFile(item)
+    }
+
     private func deliver(_ waiting: PrivateOutboxItem) async {
         // Deleted with its conversation while it waited: stays deleted.
         guard var item = data.outbox.first(where: { $0.recordId == waiting.recordId }) else {
@@ -1427,10 +1450,31 @@ final class PrivateMessageStore: ObservableObject {
         } catch {
             if let index = data.outbox.firstIndex(where: { $0.recordId == item.recordId }) {
                 data.outbox[index].failed = true
-                data.outbox[index].reason = error.localizedDescription
+                data.outbox[index].reason = Self.failureReason(error)
             }
             persist()
         }
+    }
+
+    /// What the user is told of the error, or nil where there is no more
+    /// to say than that it failed: a refusal carries the server's words,
+    /// a lost connection says so, and anything else stays plain rather
+    /// than showing a technical message under the bubble.
+    private static func failureReason(_ error: Error) -> String? {
+        if let refusal = error as? PrivateMessageError {
+            switch refusal {
+            case .server(_, let message):
+                return message.isEmpty ? nil : message
+            case .connection(let message):
+                return message.isEmpty ? nil : message
+            case .notLoggedIn:
+                return "还没有登录"
+            }
+        }
+        if error.isNetworkError || error is TiebaServerError {
+            return error.userMessage
+        }
+        return nil
     }
 
     func markRead(peerId: Int64) async {

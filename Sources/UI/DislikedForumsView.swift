@@ -68,6 +68,9 @@ struct DislikedForumsView: View {
                     }
                 }
                 .padding(.vertical, 2)
+                // Dimmed at once, as the server takes a moment to let it go
+                .opacity(cancelling == forum.id ? 0.45 : 1)
+                .animation(OolongMotion.fadeOut, value: cancelling)
             }
             if !localOnlyForums.isEmpty {
                 Section("仅本地屏蔽") {
@@ -92,6 +95,8 @@ struct DislikedForumsView: View {
                             }
                         }
                         .padding(.vertical, 2)
+                        .opacity(cancellingLocal == forum ? 0.45 : 1)
+                        .animation(OolongMotion.fadeOut, value: cancellingLocal)
                     }
                 }
             }

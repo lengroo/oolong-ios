@@ -103,6 +103,9 @@ struct ExploreView: View {
         nonmutating set { caches[tab, default: TabCache()].errorMessage = newValue }
     }
     @State private var isLoading = false
+    /// A reload is holding the tab's list, dimmed, until its first page
+    /// comes and takes its place.
+    @State private var replacingList = false
     @State private var viewerRequest: ViewerRequest?
     /// A video tapped open from a feed row, with the thread's title for the player.
     @State private var playingVideo: PlayingFeedVideo?
@@ -273,6 +276,8 @@ struct ExploreView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(OolongTheme.background)
+            .opacity(replacingList && isLoading && !threads.isEmpty ? 0.55 : 1)
+            .animation(OolongMotion.settle, value: isLoading)
             .offset(x: dragOffset)
             .refreshable {
                 await reload(showRefreshToast: true)
@@ -717,11 +722,11 @@ struct ExploreView: View {
         if tab == .recommend { seenFrom = threads.first?.id }
         page = 0
         hasMore = true
-        threads = []
-        topics = []
         pageTag = ""
         hotRankExpanded = false
+        replacingList = true
         await loadMore()
+        replacingList = false
         if showRefreshToast {
             let count = threads.count + topics.count
             if count > 0 { showToast("更新了 \(count) 条") }
@@ -731,7 +736,7 @@ struct ExploreView: View {
     private func loadMore() async {
         guard !isLoading else { return }
         // The thread tabs stop when the server says so; the hot page is one list.
-        guard tab != .hot || threads.isEmpty else { return }
+        guard tab != .hot || threads.isEmpty || replacingList else { return }
         guard hasMore else { return }
         // The tab this load is for: if the user swiped away while it was in
         // flight, its results belong to the old tab, not the one showing now
@@ -746,14 +751,20 @@ struct ExploreView: View {
             case .recommend:
                 let result = try await ProtobufAPI.shared.personalized(refresh: page == 0, page: page + 1)
                 guard loadTab == tab else { return }
+                let held = replacingList && page == 0 ? [] : threads
                 let fresh = result.threads.filter { thread in
-                    !threads.contains { $0.id == thread.id }
+                    !held.contains { $0.id == thread.id }
                         && !dislikedThreadIds.contains(thread.id)
                         && !blockedForums.isBlocked(thread)
                         && !blockRules.shouldRemove(thread)
                         && !blockRules.shouldHide(thread)
                 }
-                threads.append(contentsOf: fresh)
+                if replacingList && page == 0 {
+                    threads = fresh
+                    topics = []
+                } else {
+                    threads.append(contentsOf: fresh)
+                }
                 // The recommend feed has no end: PersonalizedResponseData carries no
                 // page field at all (proto: only thread_list 2 and thread_personalized 7),
                 // so result.page is always PageInfo.first with hasMore false — trusting it
@@ -766,13 +777,19 @@ struct ExploreView: View {
                 guard account.isSignedIn else { return }
                 let result = try await ProtobufAPI.shared.userLike(pageTag: pageTag, lastRequestUnix: lastRequestUnix)
                 guard loadTab == tab else { return }
+                let held = replacingList && page == 0 ? [] : threads
                 let fresh = result.threads.filter { thread in
-                    !threads.contains { $0.id == thread.id }
+                    !held.contains { $0.id == thread.id }
                         && !blockedForums.isBlocked(thread)
                         && !blockRules.shouldRemove(thread)
                         && !blockRules.shouldHide(thread)
                 }
-                threads.append(contentsOf: fresh)
+                if replacingList && page == 0 {
+                    threads = fresh
+                    topics = []
+                } else {
+                    threads.append(contentsOf: fresh)
+                }
                 hasMore = result.hasMore && !fresh.isEmpty
                 pageTag = result.pageTag
                 lastRequestUnix = Int64(Date().timeIntervalSince1970)

@@ -4,8 +4,8 @@ import Foundation
 struct TiebaUser: Identifiable, Hashable {
     let id: Int64
     let name: String
-    let nameShow: String
-    let portrait: String
+    var nameShow: String
+    var portrait: String
     let level: Int
     /// Counts from the User message, when the response carried them (the profile
     /// and getuserinfo calls do): users followed, fans, replies, threads, forums
@@ -235,6 +235,15 @@ struct ThreadSummary: Identifiable, Hashable {
     /// in {41, 76} — 41 in forums, 76 put into the recommendations — upstream's
     /// ActivityThreadTypes. The 屏蔽 page filters these.
     var isActivity: Bool = false
+    /// The store's read-up-to mark, from threadstore's mark_pid; 0 outside
+    /// the store list or when the server did not send one. Undoing a
+    /// removal stores the thread again read up to here.
+    var storeMarkPostId: Int64 = 0
+    /// The newest post the store list knew of (max_pid) and how many posts
+    /// came after the mark (count), for following what a thread page
+    /// changes about its mark.
+    var storeMaxPostId: Int64 = 0
+    var storeNewPostCount: Int = 0
 
     var createdDate: Date { Date(timeIntervalSince1970: TimeInterval(createTime)) }
     /// The time the feed row shows: the last reply when the feed says the thread
@@ -316,8 +325,10 @@ struct PostModel: Identifiable, Hashable {
     let time: Int
     let contents: [RichContent]
     let author: TiebaUser?
-    let subPostNumber: Int
-    let subPosts: [SubPostModel]
+    /// Mutable on purpose: deleting a reply inside the floor takes it out
+    /// of the preview and the count where it sits, without a reload.
+    var subPostNumber: Int
+    var subPosts: [SubPostModel]
     /// Whether this account already liked the post, from Post.agree 37 (hasAgree 2).
     var hasAgree: Bool = false
     let threadId: Int64

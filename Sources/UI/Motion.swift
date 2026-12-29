@@ -141,3 +141,61 @@ struct PageHeroAvatar: ViewModifier {
         }
     }
 }
+
+/// One count badge everywhere (upstream CountBadge): nothing at zero, the
+/// number rolls as it changes, and it pops in / fades out as a whole.
+struct CountBadge: View {
+    let count: Int
+    var body: some View {
+        Group {
+            if count > 0 {
+                Text(count > 99 ? "99+" : "\(count)")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.red, in: Capsule())
+                    .contentTransition(.numericText())
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+        }
+        .animation(count > 0 ? OolongMotion.pop : OolongMotion.dismiss, value: count)
+    }
+}
+
+/// One choice mark everywhere (upstream ChoiceMark): a ring that fills with
+/// a check when chosen, on pop; clearing it uses dismiss.
+struct ChoiceMark: View {
+    let chosen: Bool
+    var body: some View {
+        ZStack {
+            Circle().stroke(OolongTheme.separator, lineWidth: 1.5)
+            if chosen {
+                Circle().fill(OolongTheme.accentDeep)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .transition(.opacity)
+            }
+        }
+        .frame(width: 22, height: 22)
+        .animation(chosen ? OolongMotion.pop : OolongMotion.dismiss, value: chosen)
+    }
+}
+
+/// Placeholder-to-content and other whole-page swaps (upstream ContentSwap):
+/// the new content condenses in on settle while the old fades out, so every
+/// page replaces its skeleton the same way.
+struct ContentSwapModifier: ViewModifier {
+    let swapped: Bool
+    func body(content: Content) -> some View {
+        content
+            .transition(OolongMotion.swap)
+            .animation(OolongMotion.settle, value: swapped)
+    }
+}
+
+extension View {
+    func contentSwap(_ swapped: Bool) -> some View { modifier(ContentSwapModifier(swapped: swapped)) }
+}

@@ -75,6 +75,31 @@ final class AccountModel: ObservableObject {
         }
     }
 
+    /// The user's own profile as just edited, shown at once on the pages
+    /// that carry it (我, 设置, the tab avatar) instead of waiting for the
+    /// next identity call to notice — upstream's OwnProfileCache.store.
+    func applyOwnProfileEdits(nickName: String, sex: Int, intro: String) {
+        guard var edited = user else { return }
+        edited.nameShow = nickName
+        edited.sex = sex
+        edited.intro = intro
+        user = edited
+    }
+
+    /// The new portrait, likewise: the account's copy and the stored
+    /// session's, so the tab avatar follows before any refresh.
+    func applyOwnPortrait(_ portrait: String) {
+        if var edited = user {
+            edited.portrait = portrait
+            user = edited
+        }
+        if var current = session, current.portrait != portrait {
+            current.portrait = portrait
+            SessionStore.shared.save(current)
+            reload()
+        }
+    }
+
     func switchTo(_ id: String) {
         if !SessionStore.shared.switchTo(id) {
             errorMessage = "账号切换没能保存，重启后可能恢复为之前的账号"

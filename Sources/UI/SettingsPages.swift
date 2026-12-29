@@ -64,7 +64,9 @@ struct AppearanceSettingsView: View {
                     Text("时间线").tag("timeline")
                     Text("经典").tag("classic")
                 }
-                Toggle("默认收起楼中楼", isOn: $settings.subPostsCollapsed)
+                if settings.subPostStyle == "timeline" {
+                    Toggle("默认收起楼中楼", isOn: $settings.subPostsCollapsed)
+                }
             } footer: {
                 Text("时间线把回复直接展开在楼层下；经典把回复收到一个单独的页面里。")
             }
@@ -90,6 +92,9 @@ struct AppearanceSettingsView: View {
                 Text("界面效果")
             }
 
+            // Only where the screen can do it: on a 60Hz display the
+            // choice changes nothing, so it is not offered.
+            if UIScreen.main.maximumFramesPerSecond > 60 {
             Section {
                 Picker("刷新率", selection: $settings.frameRate) {
                     Text("120Hz").tag(120)
@@ -98,6 +103,7 @@ struct AppearanceSettingsView: View {
                 .pickerStyle(.segmented)
             } footer: {
                 Text("仅在支持 ProMotion 的设备上生效；低电量模式下系统会强制 60Hz。")
+            }
             }
         }
         .navigationTitle("外观")
@@ -114,6 +120,7 @@ struct AppearanceSettingsView: View {
 struct ThemeSelectionView: View {
     @ObservedObject private var settings = SettingsStore.shared
     @State private var showCustomColor = false
+    @Namespace private var appearanceMark
 
     /// The colour-style description under the theme section, upstream's strings.
     private var colorStyleDescription: String {
@@ -124,18 +131,18 @@ struct ThemeSelectionView: View {
         Form {
             Section {
                 HStack(spacing: 12) {
-                    AppearanceOption(name: "浅色", selected: settings.appearance == 1) {
-                        settings.appearance = 1
+                    AppearanceOption(name: "浅色", selected: settings.appearance == 1, markNamespace: appearanceMark) {
+                        withAnimation(OolongMotion.glide) { settings.appearance = 1 }
                     } preview: {
                         HomePreview(colors: .light(settings: settings))
                     }
-                    AppearanceOption(name: "深色", selected: settings.appearance == 2) {
-                        settings.appearance = 2
+                    AppearanceOption(name: "深色", selected: settings.appearance == 2, markNamespace: appearanceMark) {
+                        withAnimation(OolongMotion.glide) { settings.appearance = 2 }
                     } preview: {
                         HomePreview(colors: .dark(settings: settings))
                     }
-                    AppearanceOption(name: "跟随系统", selected: settings.appearance == 0) {
-                        settings.appearance = 0
+                    AppearanceOption(name: "跟随系统", selected: settings.appearance == 0, markNamespace: appearanceMark) {
+                        withAnimation(OolongMotion.glide) { settings.appearance = 0 }
                     } preview: {
                         ZStack {
                             HomePreview(colors: .light(settings: settings))
@@ -144,10 +151,12 @@ struct ThemeSelectionView: View {
                         }
                     }
                 }
+                if settings.appearance != 1 {
                 Picker("深色背景", selection: $settings.darkTheme) {
                     Text("静谧蓝").tag("blue_dark")
                     Text("深邃灰").tag("grey_dark")
                     Text("纯黑").tag("amoled_dark")
+                }
                 }
             } header: {
                 Text("外观")
@@ -237,6 +246,7 @@ struct FontSizeView: View {
             } footer: {
                 Text("系统当前 \(Int((systemScale * 100).rounded()))%")
             }
+            if !followSystem {
             Section {
                 VStack(spacing: 4) {
                     HStack {
@@ -263,6 +273,7 @@ struct FontSizeView: View {
                         .padding(.horizontal, 14)
                 }
                 .padding(.vertical, 4)
+            }
             }
         }
         .navigationTitle("字体大小")
@@ -598,12 +609,28 @@ private struct LowerRightHalf: Shape {
     }
 }
 
+/// The chosen mark travels from the choice left to the one come to,
+/// instead of one vanishing and another appearing — upstream's ChoiceMark.
+private struct ChoiceMarkGeometry: ViewModifier {
+    let namespace: Namespace.ID?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let namespace {
+            content.matchedGeometryEffect(id: "choiceMark", in: namespace)
+        } else {
+            content
+        }
+    }
+}
+
 /// One appearance choice (浅色/深色/跟随系统）: a 9:17 home-page preview, a
 /// 2pt emphasis ring and a check badge when selected, the name below.
 private struct AppearanceOption<Preview: View>: View {
     @ObservedObject private var settings = SettingsStore.shared
     let name: String
     let selected: Bool
+    var markNamespace: Namespace.ID? = nil
     let onTap: () -> Void
     @ViewBuilder let preview: () -> Preview
 
@@ -621,6 +648,7 @@ private struct AppearanceOption<Preview: View>: View {
                                     .font(.system(size: 14, weight: .bold))
                                     .foregroundStyle(OolongTheme.onEmphasis)
                             }
+                            .modifier(ChoiceMarkGeometry(namespace: markNamespace))
                             .padding(6)
                         }
                     }
@@ -636,6 +664,7 @@ private struct AppearanceOption<Preview: View>: View {
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity)
+        .animation(OolongMotion.snap, value: selected)
     }
 }
 
@@ -644,16 +673,17 @@ private struct AppearanceOption<Preview: View>: View {
 /// SearchPlacementPage (settings/custom).
 private struct SearchPlacementView: View {
     @ObservedObject private var settings = SettingsStore.shared
+    @Namespace private var placementMark
 
     var body: some View {
         HStack(spacing: 20) {
-            AppearanceOption(name: "底栏旁", selected: !settings.searchAtTop) {
-                settings.searchAtTop = false
+            AppearanceOption(name: "底栏旁", selected: !settings.searchAtTop, markNamespace: placementMark) {
+                withAnimation(OolongMotion.glide) { settings.searchAtTop = false }
             } preview: {
                 SearchPlacementPreview(atTop: false)
             }
-            AppearanceOption(name: "首页顶部", selected: settings.searchAtTop) {
-                settings.searchAtTop = true
+            AppearanceOption(name: "首页顶部", selected: settings.searchAtTop, markNamespace: placementMark) {
+                withAnimation(OolongMotion.glide) { settings.searchAtTop = true }
             } preview: {
                 SearchPlacementPreview(atTop: true)
             }
@@ -747,6 +777,7 @@ private struct SearchPlacementPreview: View {
 /// unselected custom swatch. Upstream's AccentGrid/Swatch.
 private struct AccentGrid: View {
     @ObservedObject private var settings = SettingsStore.shared
+    @Namespace private var accentMark
     var onCustom: () -> Void
 
     var body: some View {
@@ -769,12 +800,12 @@ private struct AccentGrid: View {
     }
 
     private func swatch(_ choice: AccentChoice) -> some View {
-        AccentSwatch(choice: choice, selected: settings.accentName == choice.rawValue) {
+        AccentSwatch(choice: choice, selected: settings.accentName == choice.rawValue, markNamespace: accentMark) {
             if choice == .custom
                 && (settings.accentName == AccentChoice.custom.rawValue || settings.customAccentHex == nil) {
                 onCustom()
             } else {
-                settings.accentName = choice.rawValue
+                withAnimation(OolongMotion.glide) { settings.accentName = choice.rawValue }
             }
         }
     }
@@ -783,6 +814,7 @@ private struct AccentGrid: View {
 private struct AccentSwatch: View {
     let choice: AccentChoice
     let selected: Bool
+    var markNamespace: Namespace.ID? = nil
     let onTap: () -> Void
     @ObservedObject private var settings = SettingsStore.shared
     @Environment(\.colorScheme) private var colorScheme
@@ -827,6 +859,7 @@ private struct AccentSwatch: View {
                         Image(systemName: "checkmark")
                             .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(contentColor)
+                            .modifier(ChoiceMarkGeometry(namespace: markNamespace))
                     } else if choice == .custom {
                         Image(systemName: "paintpalette")
                             .font(.system(size: 20))
@@ -845,6 +878,7 @@ private struct AccentSwatch: View {
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity)
+        .animation(OolongMotion.snap, value: selected)
     }
 }
 
@@ -952,11 +986,16 @@ struct BrowseSettingsView: View {
                 Toggle("显示最近浏览的吧", isOn: $settings.homePageShowHistoryForum)
                 Picker("启动时打开", selection: $settings.startTab) {
                     Text("首页").tag("home")
-                    Text("动态").tag("explore")
+                    // Hidden, 动态 can't be what the app starts on
+                    if !settings.hideExplore {
+                        Text("动态").tag("explore")
+                    }
                     Text("消息").tag("notification")
                 }
                 Toggle("隐藏「动态」入口", isOn: $settings.hideExplore)
-                Toggle("切换页面时自动刷新", isOn: $settings.feedAutoRefresh)
+                if !settings.hideExplore {
+                    Toggle("切换页面时自动刷新", isOn: $settings.feedAutoRefresh)
+                }
                 Toggle("滑动切换标签页", isOn: $settings.swipeSwitchesTab)
             } header: {
                 Text("首页")
@@ -982,8 +1021,9 @@ struct BrowseSettingsView: View {
                     Text("正序").tag(0)
                     Text("倒序").tag(1)
                 }
-                Toggle("标记看过的帖子", isOn: $settings.markReadThreads)
-                    .disabled(!settings.recordThreadHistory)
+                if settings.recordThreadHistory {
+                    Toggle("标记看过的帖子", isOn: $settings.markReadThreads)
+                }
             } header: {
                 Text("帖子")
             }
@@ -1022,6 +1062,11 @@ struct BrowseSettingsView: View {
         }
         .navigationTitle("浏览")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: settings.hideExplore) { hidden in
+            if hidden && settings.startTab == "explore" {
+                settings.startTab = "home"
+            }
+        }
         .modifier(PushDepthReporter())
     }
 }
@@ -1069,6 +1114,7 @@ struct BlockSettingsView: View {
     @ObservedObject private var blockRules = BlockRuleStore.shared
 
     @State private var spoilerText = ""
+    @State private var toast: PendingToast?
 
     /// The level below which a user is filtered, 2...18 like upstream's stepper.
     private var lowLevelBelow: Binding<Int> {
@@ -1093,7 +1139,14 @@ struct BlockSettingsView: View {
                 HStack(spacing: 8) {
                     TextField("输入要防剧透的词", text: $spoilerText)
                     Button("屏蔽 7 天") {
-                        blockRules.addSpoiler(keyword: spoilerText)
+                        let word = spoilerText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let rule = blockRules.addSpoiler(keyword: word) {
+                            toast = PendingToast(
+                                text: "已屏蔽「\(word)」，7 天后自动解除",
+                                buttonTitle: "撤销",
+                                action: { blockRules.remove(rule) }
+                            )
+                        }
                         spoilerText = ""
                     }
                     .disabled(spoilerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1125,6 +1178,7 @@ struct BlockSettingsView: View {
         }
         .navigationTitle("屏蔽")
         .navigationBarTitleDisplayMode(.inline)
+        .actionToast($toast)
         .modifier(PushDepthReporter())
     }
 }
@@ -1139,6 +1193,15 @@ struct BlockRuleListView: View {
     @State private var exportURL: URL?
     @State private var showImporter = false
     @State private var importError: String?
+    @State private var toast: PendingToast?
+
+    /// Rules whose 防剧透 week is over: they block nothing any more.
+    private var staleRules: [BlockRule] {
+        blockRules.rules.filter { rule in
+            if let expiresAt = rule.expiresAt { return expiresAt <= Date() }
+            return false
+        }
+    }
 
     var body: some View {
         List {
@@ -1150,6 +1213,26 @@ struct BlockRuleListView: View {
                     refreshExportURL()
                 }
                 .disabled(addFields.allSatisfy { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            }
+
+            if !staleRules.isEmpty {
+                Section {
+                    // Not asked first: expired rules block nothing, and
+                    // the deletion can be taken back.
+                    Button("清理已过期的规则（\(staleRules.count) 条）", role: .destructive) {
+                        let stale = staleRules
+                        for rule in stale { blockRules.remove(rule) }
+                        refreshExportURL()
+                        toast = PendingToast(
+                            text: stale.count == 1 ? "已删除 1 条过期规则" : "已删除 \(stale.count) 条过期规则",
+                            buttonTitle: "撤销",
+                            action: {
+                                blockRules.restore(stale)
+                                refreshExportURL()
+                            }
+                        )
+                    }
+                }
             }
 
             Section {
@@ -1198,7 +1281,7 @@ struct BlockRuleListView: View {
             }
 
             Section {
-                if let exportURL {
+                if !blockRules.rules.isEmpty, let exportURL {
                     ShareLink(item: exportURL) {
                         Label("导出规则", systemImage: "square.and.arrow.up")
                     }
@@ -1218,6 +1301,7 @@ struct BlockRuleListView: View {
         }
         .navigationTitle("屏蔽规则")
         .navigationBarTitleDisplayMode(.inline)
+        .actionToast($toast)
         .sheet(item: $editingRule) { rule in
             BlockRuleEditView(rule: rule)
         }
@@ -1347,12 +1431,15 @@ private struct BlockRuleEditView: View {
 /// 隐私：黑名单、屏蔽的吧、保存浏览记录、隐身模式。
 struct PrivacySettingsView: View {
     @ObservedObject private var settings = SettingsStore.shared
+    @EnvironmentObject private var account: AccountModel
 
     var body: some View {
         Form {
             Section {
-                NavigationLink("黑名单") {
-                    BlackListView()
+                if account.isSignedIn {
+                    NavigationLink("黑名单") {
+                        BlackListView()
+                    }
                 }
                 NavigationLink("屏蔽的吧") {
                     DislikedForumsView()
@@ -1423,9 +1510,10 @@ struct SignSettingsView: View {
                 if settings.autoSign {
                     DatePicker("自动签到时间", selection: signTime, displayedComponents: .hourAndMinute)
                 }
-                if let lastSignText {
+                if settings.autoSign, let lastSignText {
                     LabeledContent("上次签到", value: lastSignText)
                 }
+                if account.isSignedIn {
                 Button {
                     Task { await signNow() }
                 } label: {
@@ -1435,7 +1523,8 @@ struct SignSettingsView: View {
                         if signing { ProgressView() }
                     }
                 }
-                .disabled(signing || !account.isSignedIn)
+                .disabled(signing)
+                }
             } footer: {
                 Text(signNotice ?? "iOS 不允许应用在后台随意定时运行；这里的时间只是给系统的建议，真正跑起来由系统决定。")
             }
@@ -1513,7 +1602,8 @@ struct StorageSettingsView: View {
     @State private var cacheSize: String = "计算中…"
     @State private var imageSize: String = "计算中…"
     @State private var offlineSize: String = "计算中…"
-    @State private var showClearConfirm = false
+    @State private var cacheBytes: Int64?
+    @State private var clearing = false
     @State private var cleared = false
 
     var body: some View {
@@ -1522,15 +1612,26 @@ struct StorageSettingsView: View {
                 HStack {
                     Text("缓存")
                     Spacer()
-                    Text(cacheSize).foregroundStyle(OolongTheme.secondaryText)
+                    Text(cacheSize)
+                        .foregroundStyle(OolongTheme.secondaryText)
+                        .contentTransition(.numericText())
+                        .animation(OolongMotion.settle, value: cacheSize)
                 }
                 HStack {
                     Text("其中图片")
                     Spacer()
-                    Text(imageSize).foregroundStyle(OolongTheme.secondaryText)
+                    Text(imageSize)
+                        .foregroundStyle(OolongTheme.secondaryText)
+                        .contentTransition(.numericText())
+                        .animation(OolongMotion.settle, value: imageSize)
                 }
-                Button("清理缓存", role: .destructive) {
-                    showClearConfirm = true
+                // Not asked first: what goes is loaded again when it is
+                // needed, and the size above says what was freed.
+                if clearing || (cacheBytes ?? 0) > 0 {
+                    Button(clearing ? "清理中…" : "清理缓存", role: .destructive) {
+                        Task { await clearCache() }
+                    }
+                    .disabled(clearing)
                 }
                 if cleared {
                     Text("已清理").font(.footnote).foregroundStyle(OolongTheme.emphasis)
@@ -1545,7 +1646,10 @@ struct StorageSettingsView: View {
                     HStack {
                         Text("离线帖子")
                         Spacer()
-                        Text(offlineSize).foregroundStyle(OolongTheme.secondaryText)
+                        Text(offlineSize)
+                            .foregroundStyle(OolongTheme.secondaryText)
+                            .contentTransition(.numericText())
+                            .animation(OolongMotion.settle, value: offlineSize)
                     }
                 }
             } footer: {
@@ -1555,14 +1659,6 @@ struct StorageSettingsView: View {
         .navigationTitle("存储空间")
         .navigationBarTitleDisplayMode(.inline)
         .task { await measureCache() }
-        .confirmationDialog("清理缓存？", isPresented: $showClearConfirm) {
-            Button("清理", role: .destructive) {
-                Task { await clearCache() }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("清掉下载过的图片和帖子列表缓存，账号、设置和离线帖子不受影响。")
-        }
         .modifier(PushDepthReporter())
     }
 
@@ -1571,6 +1667,7 @@ struct StorageSettingsView: View {
         // (memory and disk) and the SQLite thread cache; adding CacheStore's size again
         // counted that file twice.
         let size = await CacheCleaner.size()
+        cacheBytes = size
         cacheSize = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
         let images = ImageDiskCache.shared.totalBytes()
         imageSize = ByteCountFormatter.string(fromByteCount: images, countStyle: .file)
@@ -1578,6 +1675,9 @@ struct StorageSettingsView: View {
     }
 
     private func clearCache() async {
+        guard !clearing else { return }
+        clearing = true
+        defer { clearing = false }
         CacheStore.shared.removeAll()
         ImageDiskCache.shared.removeAll()
         await CacheCleaner.clear()
@@ -1635,6 +1735,8 @@ enum CacheCleaner {
 struct AccountManageView: View {
     @ObservedObject private var settings = SettingsStore.shared
     @EnvironmentObject private var account: AccountModel
+    @Environment(\.dismiss) private var dismiss
+    @Namespace private var accountMark
 
     @State private var showLogin = false
     @State private var showSignOutConfirm = false
@@ -1651,7 +1753,9 @@ struct AccountManageView: View {
                     ForEach(account.accounts) { session in
                         Button {
                             if session.id != account.session?.id {
-                                account.switchTo(session.id)
+                                withAnimation(OolongMotion.glide) {
+                                    account.switchTo(session.id)
+                                }
                             }
                         } label: {
                             HStack(spacing: 12) {
@@ -1664,7 +1768,11 @@ struct AccountManageView: View {
                                 }
                                 Spacer()
                                 if session.id == account.session?.id {
-                                    Image(systemName: "checkmark").foregroundStyle(OolongTheme.emphasis)
+                                    // The mark moves from the account left
+                                    // to the one come to.
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(OolongTheme.emphasis)
+                                        .matchedGeometryEffect(id: "currentAccount", in: accountMark)
                                 }
                             }
                         }
@@ -1693,10 +1801,17 @@ struct AccountManageView: View {
         .sheet(isPresented: $showLogin) {
             WebLoginView().environmentObject(account)
         }
-        .confirmationDialog("退出这个账号？", isPresented: $showSignOutConfirm) {
+        .confirmationDialog(
+            "退出\(signOutTarget?.displayName ?? "这个账号")？",
+            isPresented: $showSignOutConfirm
+        ) {
             Button("退出登录", role: .destructive) {
                 if let target = signOutTarget {
                     account.signOut(target.id)
+                    // With no account left there is nothing here to manage
+                    if account.accounts.isEmpty {
+                        dismiss()
+                    }
                 }
             }
             Button("取消", role: .cancel) {}

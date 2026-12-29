@@ -48,6 +48,8 @@ final class RemoteImageCache: NSObject {
 final class RemoteImageLoader: ObservableObject {
     @Published private(set) var image: UIImage?
     @Published private(set) var failed = false
+    /// Why it failed, in the user's words: offline, or just couldn't load.
+    @Published private(set) var failureReason: String?
 
     private var task: Task<Void, Never>?
     private var current: URL?
@@ -100,11 +102,13 @@ final class RemoteImageLoader: ObservableObject {
         if let cached = RemoteImageCache.shared.image(for: url) {
             image = cached
             failed = false
+            failureReason = nil
             return
         }
 
         image = nil
         failed = false
+        failureReason = nil
         task = Task { [weak self] in
             // A picture a saved thread holds comes from disk, not the network,
             // so a saved thread reads offline.
@@ -129,7 +133,7 @@ final class RemoteImageLoader: ObservableObject {
                 let data = try await Self.downloadData(from: url)
                 if Task.isCancelled { return }
                 guard let decoded = UIImage(data: data) else {
-                    await MainActor.run { self?.failed = true }
+                    await MainActor.run { self?.failed = true; self?.failureReason = "无法加载图片" }
                     return
                 }
                 ImageDiskCache.shared.store(data, for: url)
@@ -137,7 +141,10 @@ final class RemoteImageLoader: ObservableObject {
                 await MainActor.run { self?.image = decoded }
             } catch {
                 if !Task.isCancelled {
-                    await MainActor.run { self?.failed = true }
+                    await MainActor.run {
+                        self?.failed = true
+                        self?.failureReason = error.isNetworkError ? "无法连接网络" : "无法加载图片"
+                    }
                 }
             }
         }
@@ -151,6 +158,7 @@ struct PhotoImage: View {
     /// Reports the picture once it has loaded, so the viewer can tell a long
     /// picture from its real proportions (the protocol often carries no size).
     var onLoaded: ((UIImage) -> Void)? = nil
+    var onFailed: (() -> Void)? = nil
 
     @StateObject private var loader = RemoteImageLoader()
     @Environment(\.colorScheme) private var colorScheme
@@ -187,9 +195,16 @@ struct PhotoImage: View {
             } else if loader.failed || url == nil {
                 Color(uiColor: .tertiarySystemFill)
                     .overlay(
-                        Image(systemName: "photo")
-                            .font(.title3)
-                            .foregroundStyle(OolongTheme.secondaryText)
+                        VStack(spacing: 6) {
+                            Image(systemName: "photo")
+                                .font(.title3)
+                            if let reason = loader.failureReason {
+                                Text(reason).font(.caption2)
+                                Text("点按重试").font(.caption2.weight(.semibold))
+                            }
+                        }
+                        .foregroundStyle(OolongTheme.secondaryText)
+                        .padding(8)
                     )
                     .onTapGesture { loader.load(url, force: true) }
             } else if waitsForTap {
@@ -220,6 +235,12 @@ struct PhotoImage: View {
         .onChange(of: loader.image != nil) { loaded in
             if loaded, let image = loader.image { onLoaded?(image) }
         }
+        .onChange(of: loader.failed) { failed in
+            if failed { onFailed?() }
+        }
+        // A picture that failed for want of a connection loads by itself
+        // once it is back (upstream RetryOnReconnect for pictures/avatars).
+        .retryOnReconnect(enabled: loader.failed) { loader.load(url, force: true) }
     }
 }
 
@@ -308,6 +329,9 @@ struct PhotoViewer: View {
     @Environment(\.dismiss) private var dismiss
     @State private var notice: String?
     @State private var saving = false
+    @State private var currentFailed = false
+    @State private var dismissBaseY: CGFloat = 0
+    @State private var dragBaseX: CGFloat = 0
     /// What hides the bars over the picture; nil while they show. A tap
     /// toggles them and stays across pictures; zooming in hides them
     /// until the picture is back at fit; reading a tall picture down
@@ -441,7 +465,9 @@ struct PhotoViewer: View {
                                     zoomBaseOffsetX: $zoomBaseOffsetX, containerSize: proxy.size,
                                     scrollAtTop: $longAtTop, isCurrent: offset == index,
                                     onTap: { toggleChrome() },
-                                    onScrollMinY: { minY in readingScrolled(minY) }
+                                    onScrollMinY: { minY in readingScrolled(minY) },
+                                    onFailed: { if offset == index { currentFailed = true } },
+                                    onLoaded: { if offset == index { currentFailed = false } }
                                 )
                                     .frame(width: proxy.size.width, height: proxy.size.height)
                             }
@@ -455,8 +481,9 @@ struct PhotoViewer: View {
                         Spacer()
                         bottomBar
                     }
-                    .opacity(chromeVisible ? 1 : 0)
-                    .allowsHitTesting(chromeVisible)
+                    // Controls fade with the distance dragged toward closing.
+                    .opacity(chromeVisible ? max(0, 1 - dismissOffset.height / 240) : 0)
+                    .allowsHitTesting(chromeVisible && !dismissActive)
                     .animation(chromeVisible ? OolongMotion.fadeIn : OolongMotion.fadeOut, value: chromeVisible)
                 }
             }
@@ -481,6 +508,7 @@ struct PhotoViewer: View {
                 if hiddenBy != .tap { hiddenBy = nil }
                 readingTurn = nil
                 readingLast = nil
+                currentFailed = false
                 zoomed = false
                 zoomScale = 1
                 zoomBaseOffsetX = 0
@@ -502,7 +530,7 @@ struct PhotoViewer: View {
         .ignoresSafeArea()
     }
 
-    private var chromeVisible: Bool { hiddenBy == nil && !dismissActive }
+    private var chromeVisible: Bool { hiddenBy == nil }
 
     /// A tap on the picture clears what lies over it, or brings it back.
     private func toggleChrome() {
@@ -534,6 +562,9 @@ struct PhotoViewer: View {
             .onChanged { value in
                 guard images.count > 1 else { return }
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                // Caught midway through a spring-back: start from where the
+                // strip is, not from zero, so it does not jump.
+                if abs(value.translation.width) < 12, dragX != 0 { dragBaseX = dragX }
                 // While zoomed the drag pans the picture; only the part past
                 // its edge carries into the page drag, so pushing against
                 // the edge turns the page and nothing else does.
@@ -545,7 +576,7 @@ struct PhotoViewer: View {
                 }
                 let atStart = index == 0 && effective > 0
                 let atEnd = index == images.count - 1 && effective < 0
-                dragX = (atStart || atEnd) ? effective * 0.4 : effective
+                dragX = (atStart || atEnd) ? effective * 0.4 : dragBaseX + effective
             }
             .onEnded { value in
                 guard images.count > 1 else { return }
@@ -575,6 +606,7 @@ struct PhotoViewer: View {
                 if next == index, index == images.count - 1, effective < -80 {
                     Task { await loadMoreReplies() }
                 }
+                dragBaseX = 0
                 withAnimation(OolongMotion.page) {
                     index = next
                     dragX = 0
@@ -602,7 +634,7 @@ struct PhotoViewer: View {
                 }
                 let t = value.translation
                 if dismissActive {
-                    dismissOffset = t
+                    dismissOffset = CGSize(width: t.width, height: dismissBaseY + t.height)
                     if t.height > 96, !dismissPastThreshold {
                         dismissPastThreshold = true
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -613,14 +645,18 @@ struct PhotoViewer: View {
                 }
                 guard longAtTop else { return }
                 guard t.height > 10, abs(t.height) > abs(t.width) else { return }
+                // Caught midway through the spring-back: keep the offset it
+                // had reached instead of snapping to the finger.
+                dismissBaseY = dismissOffset.height
                 dismissActive = true
-                dismissOffset = t
+                dismissOffset = CGSize(width: t.width, height: dismissBaseY + t.height)
             }
             .onEnded { value in
                 guard dismissActive else { return }
                 dismissActive = false
                 dismissPastThreshold = false
-                let t = value.translation
+                let t = CGSize(width: value.translation.width, height: dismissBaseY + value.translation.height)
+                dismissBaseY = 0
                 // How fast the finger was moving when it let go, from where the drag
                 // would have ended: upstream closes on a downward fling over 900 pt/s.
                 let velocityY = (value.predictedEndTranslation.height - t.height) * 4
@@ -669,6 +705,7 @@ struct PhotoViewer: View {
 
             Spacer()
 
+            if !currentFailed {
             Button {
                 Task { await save() }
             } label: {
@@ -687,6 +724,7 @@ struct PhotoViewer: View {
             }
             .disabled(saving)
             .accessibilityLabel("保存到相册")
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
@@ -714,8 +752,9 @@ struct PhotoViewer: View {
     }
 
     private func save() async {
-        guard let url = current?.fullImageURL else { return }
+        guard !saving, let url = current?.fullImageURL else { return }
         saving = true
+        withAnimation(OolongMotion.fadeIn) { notice = "正在保存…" }
         defer { saving = false }
 
         do {
@@ -726,12 +765,12 @@ struct PhotoViewer: View {
             } else if let cached = RemoteImageCache.shared.image(for: url) {
                 try await PhotoSaver.save(cached)
             } else {
-                withAnimation(OolongMotion.fadeIn) { notice = "图片还没下载好" }
+                withAnimation(OolongMotion.fadeIn) { notice = "无法保存：图片还没下载好" }
                 return
             }
             withAnimation(OolongMotion.fadeIn) { notice = "已保存到相册" }
         } catch {
-            withAnimation(OolongMotion.fadeIn) { notice = error.localizedDescription }
+            withAnimation(OolongMotion.fadeIn) { notice = "无法保存：\(error.userMessage)" }
         }
     }
 }
@@ -755,6 +794,8 @@ struct PhotoPage: View {
     var onTap: (() -> Void)? = nil
     /// The tall picture's scroll top as it moves, showing page only.
     var onScrollMinY: ((CGFloat) -> Void)? = nil
+    var onFailed: (() -> Void)? = nil
+    var onLoaded: (() -> Void)? = nil
     /// The picture's real size once loaded, in points: the decoded width and
     /// height are often 0, so without this a long picture looks ordinary and
     /// opens whole-scaled instead of from the top.
@@ -790,7 +831,7 @@ struct PhotoPage: View {
             if isLong {
                 // A long picture is taller than the screen: fit it to the width and let it scroll.
                 ScrollView(.vertical, showsIndicators: true) {
-                    PhotoImage(url: content.fullImageURL, contentMode: .fit, onLoaded: { image in loadedSize = image.size })
+                    PhotoImage(url: content.fullImageURL, contentMode: .fit, onLoaded: { image in loadedSize = image.size; onLoaded?() }, onFailed: onFailed)
                         .frame(maxWidth: .infinity)
                         .background(
                             GeometryReader { proxy in
@@ -815,7 +856,7 @@ struct PhotoPage: View {
                     if value { scrollAtTop = scrollMinY >= -1 }
                 }
             } else {
-                ZoomableImage(url: content.fullImageURL, zoomed: $zoomed, externalScale: $zoomScale, baseOffsetX: $zoomBaseOffsetX, containerSize: containerSize, onLoaded: { image in loadedSize = image.size }, onTap: onTap)
+                ZoomableImage(url: content.fullImageURL, zoomed: $zoomed, externalScale: $zoomScale, baseOffsetX: $zoomBaseOffsetX, containerSize: containerSize, onLoaded: { image in loadedSize = image.size; onLoaded?() }, onTap: onTap, onFailed: onFailed)
                     .onAppear { if isCurrent { scrollAtTop = true } }
                     .onChange(of: isCurrent) { value in
                         if value { scrollAtTop = true }
@@ -847,6 +888,7 @@ struct ZoomableImage: View {
     var onLoaded: ((UIImage) -> Void)? = nil
     /// A single tap, told apart from the double tap that zooms.
     var onTap: (() -> Void)? = nil
+    var onFailed: (() -> Void)? = nil
 
     @State private var scale: CGFloat = 1
     @State private var baseScale: CGFloat = 1
@@ -875,7 +917,7 @@ struct ZoomableImage: View {
     /// viewer's page swipe. (The image reloads from the shared cache if the branch swaps,
     /// so zooming in or out shows no flicker.)
     private var page: some View {
-        PhotoImage(url: url, contentMode: .fit, onLoaded: onLoaded)
+        PhotoImage(url: url, contentMode: .fit, onLoaded: onLoaded, onFailed: onFailed)
             .scaleEffect(scale)
             .offset(offset)
             .gesture(
@@ -884,9 +926,13 @@ struct ZoomableImage: View {
                         scale = min(4, max(1, baseScale * value))
                     }
                     .onEnded { _ in
+                        // Caught or interrupted midway, the picture settles
+                        // where it is (or back to fit) instead of hanging.
                         if scale <= 1.05 {
                             withAnimation(OolongMotion.snap) { reset() }
-                        } else { baseScale = scale }
+                        } else {
+                            withAnimation(OolongMotion.snap) { baseScale = scale }
+                        }
                     }
             )
             .gesture(
@@ -998,7 +1044,7 @@ enum PhotoSaver {
                 if success {
                     continuation.resume()
                 } else {
-                    continuation.resume(throwing: SaveError.failed(error?.localizedDescription ?? "保存失败"))
+                    continuation.resume(throwing: SaveError.failed("无法保存：\(error?.userMessage ?? "未知错误")"))
                 }
             }
         }

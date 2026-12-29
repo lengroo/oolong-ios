@@ -28,7 +28,18 @@ struct SearchView: View {
     @State private var page = 0
     @State private var hasMore = false
     @State private var isLoading = false
-    @State private var history: [String] = []
+    /// Read with the page, not after it opens, so the history is there
+    /// with it instead of flashing in.
+    @State private var history: [String] = SearchHistory.shared.words
+    @State private var undoOffer: UndoOffer?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @FocusState private var fieldFocused: Bool
+    /// The kind the results on screen belong to, to go back to when a
+    /// switch to another kind cannot be loaded.
+    @State private var shownKind: Kind = .thread
+    /// A kind put back after a failed switch, whose reload is not wanted:
+    /// its results are already on screen.
+    @State private var suppressKindReload = false
     @State private var suggestionTask: Task<Void, Never>?
     @State private var viewerRequest: ViewerRequest?
 
@@ -46,6 +57,7 @@ struct SearchView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(OolongTheme.secondaryText)
                         TextField("搜帖子、吧、用户", text: $keyword)
+                            .focused($fieldFocused)
                             .submitLabel(.search)
                             .onSubmit { submit(keyword) }
                         if !keyword.isEmpty {
@@ -69,7 +81,7 @@ struct SearchView: View {
                 }
                 .listRowBackground(OolongTheme.card)
 
-                if submitted == nil && !history.isEmpty {
+                if !showingResults && !history.isEmpty {
                     Section {
                         ForEach(history, id: \.self) { word in
                             HStack(spacing: 10) {
@@ -80,8 +92,14 @@ struct SearchView: View {
                                     .buttonStyle(.plain)
                                 Spacer()
                                 Button {
-                                    SearchHistory.shared.remove(word)
+                                    let place = SearchHistory.shared.remove(word)
                                     withAnimation(OolongMotion.dismiss) { history = SearchHistory.shared.words }
+                                    if let place {
+                                        undoOffer = UndoOffer(text: "已删除搜索记录") {
+                                            SearchHistory.shared.restore(word, at: place)
+                                            withAnimation(OolongMotion.settle) { history = SearchHistory.shared.words }
+                                        }
+                                    }
                                 } label: {
                                     Image(systemName: "xmark")
                                         .font(.caption2)
@@ -100,8 +118,12 @@ struct SearchView: View {
                             Text("最近搜过")
                             Spacer()
                             Button("清空") {
-                                SearchHistory.shared.clear()
+                                let deleted = SearchHistory.shared.clear()
                                 withAnimation(OolongMotion.dismiss) { history = [] }
+                                undoOffer = UndoOffer(text: "已清空搜索记录") {
+                                    SearchHistory.shared.restoreAll(deleted)
+                                    withAnimation(OolongMotion.settle) { history = SearchHistory.shared.words }
+                                }
                             }
                             .font(.caption)
                             .buttonStyle(.borderless)
@@ -109,7 +131,7 @@ struct SearchView: View {
                     }
                 }
 
-                if !suggestions.isEmpty && submitted == nil {
+                if !suggestions.isEmpty && !showingResults {
                     Section("联想") {
                         ForEach(suggestions, id: \.self) { word in
                             Button {
@@ -127,7 +149,7 @@ struct SearchView: View {
                     }
                 }
 
-                if submitted != nil {
+                if showingResults {
                     Section {
                         Picker("范围", selection: $kind) {
                             ForEach(Kind.allCases, id: \.self) { item in
@@ -136,19 +158,29 @@ struct SearchView: View {
                         }
                         .pickerStyle(.segmented)
                         .onChange(of: kind) { _ in
-                            Task { await search(reset: true) }
+                            if suppressKindReload {
+                                suppressKindReload = false
+                            } else {
+                                Task { await search(reset: true) }
+                            }
                         }
+                        .disabled(isLoading)
                     }
                     .listRowInsets(EdgeInsets(top: 6, leading: OolongTheme.padding, bottom: 6, trailing: OolongTheme.padding))
 
                     results
+                        .opacity(isLoading ? 0.55 : 1)
                 }
             }
             .listStyle(.plain)
             .animation(OolongMotion.fadeIn, value: suggestions.isEmpty)
             .animation(OolongMotion.settle, value: submitted)
             .navigationTitle("搜索")
-            .task { history = SearchHistory.shared.words }
+            .undoToast($undoOffer, voiceOverEnabled: voiceOverEnabled)
+            .onAppear {
+                // Opened with nothing searched for yet, the user is here to type.
+                if keyword.isEmpty && submitted == nil { fieldFocused = true }
+            }
             .toolbar {
                 if let onClose {
                     ToolbarItem(placement: .cancellationAction) {
@@ -186,9 +218,19 @@ struct SearchView: View {
         }
     }
 
+    /// Whether the results are what is shown: a search was submitted and
+    /// the words still say it. Typing another keyword over what was found
+    /// turns the page back to suggestions and history, going on from
+    /// what was typed; the results stay underneath until then.
+    private var showingResults: Bool {
+        guard let submitted else { return false }
+        return keyword.trimmingCharacters(in: .whitespacesAndNewlines) == submitted
+    }
+
     @ViewBuilder
     private var results: some View {
-        switch kind {
+        // The kind on screen, held dimmed while another is on its way.
+        switch shownKind {
         case .thread:
             if threads.isEmpty && isLoading {
                 ForEach(0..<5, id: \.self) { _ in
@@ -200,7 +242,11 @@ struct SearchView: View {
             }
             ForEach(threads) { item in
                 NavigationLink {
-                    ThreadDetailView(thread: summary(of: item), forumName: item.forumName)
+                    // Found by a reply, the thread opens at that floor.
+                    ThreadDetailView(
+                        thread: summary(of: item), forumName: item.forumName,
+                        targetPostId: item.postId != 0 ? item.postId : nil
+                    )
                 } label: {
                     searchThreadRow(item)
                 }
@@ -371,6 +417,10 @@ struct SearchView: View {
     private func submit(_ value: String) {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        // What was typed is asked for now; suggestions for it, also those
+        // on their way, are late. Searched for once more, it is found anew.
+        suggestionTask?.cancel()
+        fieldFocused = false
         withAnimation(OolongMotion.settle) {
             keyword = trimmed
             submitted = trimmed
@@ -383,35 +433,47 @@ struct SearchView: View {
 
     private func search(reset: Bool) async {
         guard let word = submitted, !word.isEmpty else { return }
+        guard !isLoading else { return }
         if reset {
             page = 0
             hasMore = false
-            withAnimation(OolongMotion.fadeOut) {
-                threads = []
-                forums = []
-                users = []
-            }
         }
-        guard !isLoading else { return }
+        // What was found stays, dimmed, until the new search or kind
+        // comes and takes its place; if it cannot be loaded, the kind
+        // goes back to the one shown, so the label never tells what the
+        // list is not.
+        let askedKind = kind
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
         do {
-            switch kind {
+            switch askedKind {
             case .thread:
                 let next = page + 1
                 let result = try await SearchAPI.shared.threads(keyword: word, page: next)
-                let fresh = result.threads.filter { item in !threads.contains { $0.id == item.id } }
-                withAnimation(OolongMotion.settle) { threads.append(contentsOf: fresh) }
-                hasMore = result.hasMore && !fresh.isEmpty
+                if reset {
+                    withAnimation(OolongMotion.settle) { threads = result.threads }
+                    hasMore = result.hasMore && !result.threads.isEmpty
+                } else {
+                    let fresh = result.threads.filter { item in !threads.contains { $0.id == item.id } }
+                    withAnimation(OolongMotion.settle) { threads.append(contentsOf: fresh) }
+                    hasMore = result.hasMore && !fresh.isEmpty
+                }
                 page = next
             case .forum:
-                forums = try await SearchAPI.shared.forums(keyword: word)
+                let found = try await SearchAPI.shared.forums(keyword: word)
+                withAnimation(OolongMotion.settle) { forums = found }
             case .user:
-                users = try await SearchAPI.shared.users(keyword: word)
+                let found = try await SearchAPI.shared.users(keyword: word)
+                withAnimation(OolongMotion.settle) { users = found }
             }
+            shownKind = askedKind
         } catch {
             errorMessage = error.localizedDescription
+            if reset, askedKind != shownKind {
+                suppressKindReload = true
+                kind = shownKind
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ struct ThreadDetailView: View {
     let forumName: String
 
     @EnvironmentObject private var account: AccountModel
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @ObservedObject private var settings = SettingsStore.shared
     @State private var posts: [PostModel] = []
@@ -70,7 +71,21 @@ struct ThreadDetailView: View {
     @State private var sheet: Sheet?
     @State private var agreedPosts: Set<Int64> = []
     @State private var stored = false
+    /// The store mark this thread was opened with, from the store list;
+    /// 0 when it was not opened from there. Leaving past it asks whether
+    /// to move the mark, as upstream does; a saved copy never asks,
+    /// since it cannot move it.
+    private let storeMarkPostId: Int64
+    @State private var askMoveMark = false
+    /// The furthest floor that has been on screen, and its post: where
+    /// reading has got to, for the store mark.
+    @State private var lastVisiblePostId: Int64 = 0
+    @State private var lastVisibleFloor = 0
     @State private var confirmDelete: PostModel?
+    /// A reply inside a floor, waiting on its delete confirmation, and
+    /// the floor it sits in.
+    @State private var confirmDeleteSub: SubPostModel?
+    @State private var confirmDeleteSubFloor: PostModel?
     @State private var viewerRequest: ViewerRequest?
     @State private var memberAuthor: TiebaUser?
     @State private var playingVideo: TiebaVideo?
@@ -117,6 +132,11 @@ struct ThreadDetailView: View {
     @State private var offeredResume = false
     /// A scope change made by resuming, whose reload the anchor load replaces.
     @State private var suppressScopeReload = false
+    /// The order and scope the floors on screen belong to, to go back
+    /// to when a switch cannot be loaded.
+    @State private var shownSortType = 0
+    @State private var shownOnlyAuthor = false
+    @State private var suppressSortReload = false
     /// The first load has run: coming back from a floor's replies page does
     /// not load the thread again from its start.
     @State private var didInitialLoad = false
@@ -131,12 +151,14 @@ struct ThreadDetailView: View {
     private let targetPostId: Int64?
     private let targetSubPostId: Int64?
 
-    init(thread: ThreadSummary, forumName: String, seeLz: Bool = false, initialSortType: Int? = nil, offline: Bool = false, targetPostId: Int64? = nil, targetSubPostId: Int64? = nil) {
+    init(thread: ThreadSummary, forumName: String, seeLz: Bool = false, initialSortType: Int? = nil, offline: Bool = false, targetPostId: Int64? = nil, targetSubPostId: Int64? = nil, storeMarkPostId: Int64 = 0) {
         self.thread = thread
         self.forumName = forumName
         self.initialSortType = initialSortType
         self.targetPostId = targetPostId
         self.targetSubPostId = targetSubPostId
+        self.storeMarkPostId = storeMarkPostId
+        _stored = State(initialValue: storeMarkPostId != 0)
         _knownReplies = State(initialValue: thread.replyNum > 0 ? thread.replyNum : -1)
         _onlyAuthor = State(initialValue: seeLz)
         _offline = State(initialValue: offline)
@@ -206,7 +228,23 @@ struct ThreadDetailView: View {
         }
         .animation(OolongMotion.settle, value: settings.hideReply)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(storeMarkPostId != 0)
         .toolbar { threadToolbar }
+        .confirmationDialog(
+            "更新收藏进度到第\(lastVisibleFloor)楼？",
+            isPresented: $askMoveMark,
+            titleVisibility: .visible
+        ) {
+            Button("更新并返回") {
+                let mark = lastVisiblePostId
+                Task {
+                    try? await FormAPI.shared.addStore(threadId: current.id, postId: mark)
+                    dismiss()
+                }
+            }
+            Button("不更新，直接返回") { dismiss() }
+            Button("取消", role: .cancel) {}
+        }
         .refreshable {
             await reload()
         }
@@ -219,6 +257,8 @@ struct ThreadDetailView: View {
                 sortType = offline && wanted == 2 ? 0 : wanted
                 sortApplied = true
             }
+            shownSortType = sortType
+            shownOnlyAuthor = onlyAuthor
             refreshOfflineState()
             // Where reading stopped last time, read before this visit is
             // recorded over it.
@@ -231,7 +271,13 @@ struct ThreadDetailView: View {
             if let place { offerResume(place) }
             if !offline { await loadFollowState() }
         }
-        .onChange(of: sortType) { _ in Task { await reload() } }
+        .onChange(of: sortType) { _ in
+            if suppressSortReload {
+                suppressSortReload = false
+            } else {
+                Task { await reload() }
+            }
+        }
         .onChange(of: onlyAuthor) { _ in
             if suppressScopeReload {
                 suppressScopeReload = false
@@ -242,6 +288,12 @@ struct ThreadDetailView: View {
         .alert("跳转页", isPresented: $showJump) {
             TextField("页码", text: $jumpText)
                 .keyboardType(.numberPad)
+                .onChange(of: jumpText) { value in
+                    // More digits than any thread's pages take, and still
+                    // a number; past the end is the last page.
+                    let digits = String(value.filter { $0.isNumber }.prefix(6))
+                    if digits != value { jumpText = digits }
+                }
             Button("跳转") {
                 Task { await jumpToPage(Int(jumpText) ?? 1) }
             }
@@ -295,24 +347,66 @@ struct ThreadDetailView: View {
         .fullScreenCover(item: $playingVideo) { video in
             VideoViewer(video: video, title: current.title)
         }
-        .confirmationDialog("删除这条回复？", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
+        .confirmationDialog(
+            "删除这条回复？",
+            isPresented: Binding(
+                get: { confirmDelete != nil || confirmDeleteSub != nil },
+                set: { if !$0 { confirmDelete = nil; confirmDeleteSub = nil; confirmDeleteSubFloor = nil } }
+            )
+        ) {
             Button("删除", role: .destructive) {
-                if let post = confirmDelete { Task { await delete(post) } }
+                if let sub = confirmDeleteSub, let floor = confirmDeleteSubFloor {
+                    Task { await deleteSub(sub, in: floor) }
+                } else if let post = confirmDelete {
+                    Task { await delete(post) }
+                }
             }
-            Button("取消", role: .cancel) { confirmDelete = nil }
+            Button("取消", role: .cancel) {
+                confirmDelete = nil
+                confirmDeleteSub = nil
+                confirmDeleteSubFloor = nil
+            }
         }
         // 经典样式: the replies under a floor open on their own page.
         .navigationDestination(isPresented: Binding(get: { subPostsFloor != nil }, set: { if !$0 { subPostsFloor = nil; subPostsTargetId = nil } })) {
             if let floor = subPostsFloor {
-                SubPostsView(threadId: current.id, forumId: forumId, post: floor, targetSubId: subPostsTargetId)
+                SubPostsView(
+                    threadId: current.id, forumId: forumId, post: floor,
+                    targetSubId: subPostsTargetId,
+                    threadAuthorId: current.author?.id, forumName: current.forumName
+                )
             }
         }
 
         .modifier(PushDepthReporter())
     }
 
+    /// Whether leaving should ask about moving the store mark: opened
+    /// from the store, still stored, online, and read past the mark.
+    private var markMayMove: Bool {
+        storeMarkPostId != 0 && stored && !offline
+            && lastVisiblePostId != 0 && lastVisiblePostId != storeMarkPostId
+    }
+
     @ToolbarContentBuilder
     private var threadToolbar: some ToolbarContent {
+        if storeMarkPostId != 0 {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    if markMayMove {
+                        askMoveMark = true
+                    } else {
+                        dismiss()
+                    }
+                } label: {
+                    HStack(spacing: 2) {
+                        Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                        Text("返回")
+                    }
+                }
+                .accessibilityLabel("返回")
+            }
+        }
         ToolbarItem(placement: .principal) {
             NavigationLink {
                 ForumThreadListView(forumName: current.forumName)
@@ -364,11 +458,15 @@ struct ThreadDetailView: View {
                         systemImage: "arrow.up.arrow.down.circle"
                     )
                 }
-                .disabled(!canJump)
-                Button {
-                    Task { await toggleStore() }
-                } label: {
-                    Label(stored ? "取消收藏" : "收藏", systemImage: stored ? "bookmark.fill" : "bookmark")
+                .disabled(!canJump || totalPages <= 1)
+                // Storing and reporting take the thread online; a saved
+                // copy leaves them out instead of refusing after the tap.
+                if !offline {
+                    Button {
+                        Task { await toggleStore() }
+                    } label: {
+                        Label(stored ? "取消收藏" : "收藏", systemImage: stored ? "bookmark.fill" : "bookmark")
+                    }
                 }
                 // Offline saving is manual, the way upstream does it: save here,
                 // update the saved copy here, delete it here.
@@ -390,12 +488,15 @@ struct ThreadDetailView: View {
                         Label("删除离线版本", systemImage: "trash")
                     }
                 }
-                Button {
-                    Task { await report() }
-                } label: {
-                    Label("举报", systemImage: "flag")
+                // Reporting one's own thread means nothing.
+                if !offline, !isOwnThread {
+                    Button {
+                        Task { await report() }
+                    } label: {
+                        Label("举报", systemImage: "flag")
+                    }
                 }
-                if isOwnThread {
+                if isOwnThread, !offline {
                     Button(role: .destructive) {
                         Task { await deleteThread() }
                     } label: {
@@ -560,6 +661,15 @@ struct ThreadDetailView: View {
                     }
 
                     floorList
+                        .opacity(isLoading && !posts.isEmpty ? 0.55 : 1)
+                    if opPost != nil, floors.isEmpty, !isLoading, !hasMore, errorMessage == nil {
+                        Text(onlyAuthor ? "楼主还没有回复" : "还没有回复")
+                            .font(.subheadline)
+                            .foregroundStyle(OolongTheme.secondaryText)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 24)
+                            .padding(.bottom, 8)
+                    }
                     if posts.isEmpty && !isLoading && errorMessage == nil {
                         EmptyHint(
                             title: "这里还没有楼层",
@@ -593,7 +703,12 @@ struct ThreadDetailView: View {
                             isOriginalPoster: post.author?.id == current.author?.id && current.author != nil,
                             expandedSubPosts: expanded[post.id],
                             isLoadingFloor: loadingFloor == post.id,
-                            canDelete: post.author?.id == account.session?.uidValue || isOwnThread,
+                            canDelete: !offline && account.isSignedIn
+                                && (post.author?.id == account.session?.uidValue || isOwnThread),
+                            canDeleteSub: { sub in
+                                !offline && account.isSignedIn
+                                    && (sub.author?.id == account.session?.uidValue || isOwnThread)
+                            },
                             onExpand: {
                                 // 经典样式 opens the replies on their own page; 时间线 expands them inline.
                                 if settings.subPostStyle == "classic" {
@@ -615,6 +730,10 @@ struct ThreadDetailView: View {
                             onAgree: { Task { await agree(post) } },
                             onAgreeSub: { sub in Task { await agreeSub(sub) } },
                             onDelete: { confirmDelete = post },
+                            onDeleteSub: { sub in
+                                confirmDeleteSub = sub
+                                confirmDeleteSubFloor = post
+                            },
                             onOpenImage: { index in
                                 // The viewer pages through every picture the thread has
                                 // loaded so far, not just this post's, as the thread's
@@ -636,6 +755,10 @@ struct ThreadDetailView: View {
                         .background(highlightedPostId == post.id ? OolongTheme.accentSoft : Color.clear)
                         .onAppear {
                             visiblePostIds.insert(post.id)
+                            if post.floor > lastVisibleFloor {
+                                lastVisibleFloor = post.floor
+                                lastVisiblePostId = post.id
+                            }
                             noteVisible(post)
                         }
                         .onDisappear { visiblePostIds.remove(post.id) }
@@ -712,10 +835,12 @@ struct ThreadDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             EmoticonText(contents: op.contents, font: .system(size: 17))
                 .contextMenu {
-                    Button {
-                        UIPasteboard.general.string = op.copiedText
-                    } label: {
-                        Label("复制文字", systemImage: "doc.on.doc")
+                    if !op.copiedText.isEmpty {
+                        Button {
+                            UIPasteboard.general.string = op.copiedText
+                        } label: {
+                            Label("复制文字", systemImage: "doc.on.doc")
+                        }
                     }
                     // The first floor's link is the thread's, in the thread's own menu.
                     if op.images.filter({ $0.type != 20 }).count > 1 {
@@ -809,7 +934,7 @@ struct ThreadDetailView: View {
     /// The reply count, the sort menu, and the 全部 / 只看楼主 switch, above the floors.
     private var replyHeaderRow: some View {
         HStack(spacing: 12) {
-            Text("回复 \(current.replyNum.abbreviated)")
+            Text("回复 \(max(current.replyNum, knownReplies).abbreviated)")
                 .font(.subheadline.weight(.semibold))
             Spacer()
             Menu {
@@ -883,14 +1008,10 @@ struct ThreadDetailView: View {
         // Loading already: the gate remembers this reload and the load in
         // flight runs it when it lands (discarding that page).
         guard loadGate.requestReload(isLoading: isLoading) else { return }
-        // The like marks are re-read with the page, not kept over it: a
-        // thread liked meanwhile shows as liked when it is opened again.
-        agreedPosts = []
+        // The floors stay, dimmed, until the new page takes their place;
+        // a failure leaves the thread as it was being read. The like
+        // marks are re-read with the page when it lands.
         threadLikedOverride = nil
-        expanded = [:]
-        page = 0
-        totalPages = 1
-        withAnimation(OolongMotion.fadeOut) { posts = [] }
         hasMore = true
         await performLoad(replacing: true, page: 1, anchorId: nil, refresh: true)
         await loadPastEmptyPages()
@@ -992,7 +1113,9 @@ struct ThreadDetailView: View {
         if let replyTo {
             showToast("已回复")
             if expanded[replyTo.id] != nil || settings.subPostStyle != "classic" {
-                await expandFloor(replyTo)
+                // The new reply shows up in the floor open, fetched by
+                // its own id and merged in where it sits.
+                await expandFloor(replyTo, anchorSubId: result.postId)
             }
             return
         }
@@ -1154,7 +1277,14 @@ struct ThreadDetailView: View {
             guard loadGate.isCurrent(generation) else { return }
             if !offline, result.thread != nil { hasPick = result.hasPick }
             if let thread = result.thread, thread.id != 0 {
-                threadInfo = thread
+                var shown = thread
+                if seeLz {
+                    // The server counts only the author's floors then;
+                    // the thread's reply count is the one already known,
+                    // not that smaller one.
+                    shown.replyNum = max(shown.replyNum, knownReplies, self.thread.replyNum)
+                }
+                threadInfo = shown
                 // With no list's copy to go by, one more, which some
                 // threads' lists tell.
                 let told = thread.replyNum + (self.thread.replyNum > 0 ? 0 : 1)
@@ -1163,7 +1293,10 @@ struct ThreadDetailView: View {
             if let op = result.posts.first(where: { $0.floor == 1 }) { firstPost = op }
             totalPages = max(1, result.page.totalPage)
             if replacing {
+                shownSortType = sort
+                shownOnlyAuthor = seeLz
                 expanded = [:]
+                agreedPosts = []
                 visiblePostIds = []
                 withAnimation(OolongMotion.settle) { posts = result.posts }
             } else {
@@ -1207,8 +1340,24 @@ struct ThreadDetailView: View {
                 await performLoad(replacing: replacing, page: requestedPage, anchorId: nil, refresh: refresh)
                 return
             }
-            errorMessage = error.localizedDescription
-            hasMore = false
+            if replacing, anchorId == nil, !posts.isEmpty,
+               sortType != shownSortType || onlyAuthor != shownOnlyAuthor {
+                // The floors shown are still the ones before: the choice
+                // goes back to them.
+                if sortType != shownSortType {
+                    suppressSortReload = true
+                    sortType = shownSortType
+                }
+                if onlyAuthor != shownOnlyAuthor {
+                    suppressScopeReload = true
+                    onlyAuthor = shownOnlyAuthor
+                }
+                showToast("刷新失败，已回到之前的列表")
+                hasMore = true
+            } else {
+                errorMessage = error.localizedDescription
+                hasMore = false
+            }
         }
     }
 
@@ -1320,7 +1469,7 @@ struct ThreadDetailView: View {
         }
     }
 
-    private func expandFloor(_ post: PostModel) async {
+    private func expandFloor(_ post: PostModel, anchorSubId: Int64 = 0) async {
         guard loadingFloor == nil else { return }
         loadingFloor = post.id
         defer { loadingFloor = nil }
@@ -1330,10 +1479,20 @@ struct ThreadDetailView: View {
                 postId: post.id,
                 forumId: forumId,
                 page: 1,
-                byTime: SettingsStore.shared.subPostSort == "earliest",
+                subPostId: anchorSubId,
+                byTime: SettingsStore.shared.subPostSort == "earliest" || anchorSubId != 0,
                 previewIds: post.subPosts.map { $0.id }
             )
-            withAnimation(OolongMotion.settle) { expanded[post.id] = result.posts }
+            withAnimation(OolongMotion.settle) {
+                if anchorSubId != 0, let open = expanded[post.id] {
+                    // Merged into what is open, so the floor does not
+                    // jump back to its first page around the new reply.
+                    let fresh = result.posts.filter { sub in !open.contains { $0.id == sub.id } }
+                    expanded[post.id] = open + fresh
+                } else {
+                    expanded[post.id] = result.posts
+                }
+            }
             for sub in result.posts where sub.hasAgree { agreedPosts.insert(sub.id) }
         } catch {
             errorMessage = error.localizedDescription
@@ -1399,7 +1558,9 @@ struct ThreadDetailView: View {
             if stored {
                 try await FormAPI.shared.removeStore(threadId: current.id, forumId: forumId)
             } else {
-                try await FormAPI.shared.addStore(threadId: current.id, postId: posts.first?.id ?? 0)
+                // Stored read up to where reading has got to.
+                let mark = lastVisiblePostId != 0 ? lastVisiblePostId : (posts.first?.id ?? 0)
+                try await FormAPI.shared.addStore(threadId: current.id, postId: mark)
             }
             stored.toggle()
             showToast(stored ? "已收藏" : "已取消收藏")
@@ -1427,11 +1588,38 @@ struct ThreadDetailView: View {
         do {
             try await FormAPI.shared.deletePost(threadId: current.id, postId: post.id, forumId: forumId)
             withAnimation(OolongMotion.dismiss) { posts.removeAll { $0.id == post.id } }
+            if knownReplies > 0 { knownReplies -= 1 }
             showToast("已删除")
         } catch {
             errorMessage = error.localizedDescription
         }
         confirmDelete = nil
+    }
+
+    /// Deletes a reply inside a floor where it sits: out of the floor's
+    /// preview and its expanded replies, and off the counts, instead of
+    /// reloading the page around the reader.
+    private func deleteSub(_ sub: SubPostModel, in floor: PostModel) async {
+        do {
+            try await FormAPI.shared.deleteSubPost(
+                threadId: current.id, postId: sub.id, forumId: forumId,
+                forumName: current.forumName,
+                ownPost: sub.author?.id == account.session?.uidValue
+            )
+            withAnimation(OolongMotion.dismiss) {
+                if let index = posts.firstIndex(where: { $0.id == floor.id }) {
+                    posts[index].subPosts.removeAll { $0.id == sub.id }
+                    posts[index].subPostNumber = max(0, posts[index].subPostNumber - 1)
+                }
+                expanded[floor.id]?.removeAll { $0.id == sub.id }
+            }
+            if knownReplies > 0 { knownReplies -= 1 }
+            showToast("已删除")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        confirmDeleteSub = nil
+        confirmDeleteSubFloor = nil
     }
 
     private func deleteThread() async {
@@ -1454,6 +1642,7 @@ struct PostCell: View {
     let expandedSubPosts: [SubPostModel]?
     let isLoadingFloor: Bool
     let canDelete: Bool
+    var canDeleteSub: (SubPostModel) -> Bool = { _ in false }
     let onExpand: () -> Void
     /// A reply tapped in the classic preview block: open the replies page at it.
     let onOpenSubPost: (SubPostModel) -> Void
@@ -1461,6 +1650,7 @@ struct PostCell: View {
     let onAgree: () -> Void
     let onAgreeSub: (SubPostModel) -> Void
     let onDelete: () -> Void
+    var onDeleteSub: (SubPostModel) -> Void = { _ in }
     let onOpenImage: (Int) -> Void
     let onOpenSubImage: ([RichContent], Int) -> Void
     let onOpenVideo: (TiebaVideo) -> Void
@@ -1569,10 +1759,12 @@ struct PostCell: View {
 
             EmoticonText(contents: post.contents)
                 .contextMenu {
-                    Button {
-                        UIPasteboard.general.string = post.copiedText
-                    } label: {
-                        Label("复制文字", systemImage: "doc.on.doc")
+                    if !post.copiedText.isEmpty {
+                        Button {
+                            UIPasteboard.general.string = post.copiedText
+                        } label: {
+                            Label("复制文字", systemImage: "doc.on.doc")
+                        }
                     }
                     // The first floor's link is the thread's, in the thread's own menu.
                     if post.floor > 1 {
@@ -1700,10 +1892,12 @@ struct PostCell: View {
                         }
                         .buttonStyle(PressButtonStyle(scale: 0.99))
                         .contextMenu {
-                            Button {
-                                UIPasteboard.general.string = sub.copiedText
-                            } label: {
-                                Label("复制文字", systemImage: "doc.on.doc")
+                            if !sub.copiedText.isEmpty {
+                                Button {
+                                    UIPasteboard.general.string = sub.copiedText
+                                } label: {
+                                    Label("复制文字", systemImage: "doc.on.doc")
+                                }
                             }
                             Button {
                                 UIPasteboard.general.string = postUrl(threadId: threadId, postId: post.id, subPostId: sub.id)
@@ -1713,6 +1907,11 @@ struct PostCell: View {
                             if sub.images.filter({ $0.type != 20 }).count > 1 {
                                 Button { saveAllPictures(sub.images) } label: {
                                     Label("保存全部图片", systemImage: "square.and.arrow.down.on.square")
+                                }
+                            }
+                            if canDeleteSub(sub) {
+                                Button(role: .destructive) { onDeleteSub(sub) } label: {
+                                    Label("删除", systemImage: "trash")
                                 }
                             }
                         }
@@ -1767,6 +1966,8 @@ struct PostCell: View {
                                 threadId: threadId,
                                 postId: post.id,
                                 isAgreed: agreedPosts.contains(sub.id),
+                                canDelete: canDeleteSub(sub),
+                                onDelete: { onDeleteSub(sub) },
                                 onAgree: { onAgreeSub(sub) },
                                 onOpenImage: onOpenSubImage,
                                 onOpenMember: onOpenMember,
@@ -1803,6 +2004,8 @@ struct SubReplyRow: View {
     let threadId: Int64
     let postId: Int64
     let isAgreed: Bool
+    var canDelete: Bool = false
+    var onDelete: () -> Void = {}
     let onAgree: () -> Void
     let onOpenImage: ([RichContent], Int) -> Void
     var onOpenMember: (TiebaUser) -> Void = { _ in }
@@ -1845,15 +2048,22 @@ struct SubReplyRow: View {
                     EmoticonText(contents: sub.contents, font: .system(size: 15))
                         .lineLimit(expanded ? nil : 4)
                         .contextMenu {
-                            Button {
-                                UIPasteboard.general.string = sub.copiedText
-                            } label: {
-                                Label("复制文字", systemImage: "doc.on.doc")
+                            if !sub.copiedText.isEmpty {
+                                Button {
+                                    UIPasteboard.general.string = sub.copiedText
+                                } label: {
+                                    Label("复制文字", systemImage: "doc.on.doc")
+                                }
                             }
                             Button {
                                 UIPasteboard.general.string = postUrl(threadId: threadId, postId: postId, subPostId: sub.id)
                             } label: {
                                 Label("复制链接", systemImage: "link")
+                            }
+                            if canDelete {
+                                Button(role: .destructive, action: onDelete) {
+                                    Label("删除", systemImage: "trash")
+                                }
                             }
                             if sub.images.filter({ $0.type != 20 }).count > 1 {
                                 Button {

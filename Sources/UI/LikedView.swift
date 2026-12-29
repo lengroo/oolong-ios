@@ -98,6 +98,8 @@ struct LikedView: View {
                 LoadMoreButton { Task { await loadMore() } }
             }
         }
+        .opacity(isLoading && !(mode == .threads ? threads.isEmpty : replies.isEmpty) ? 0.55 : 1)
+        .animation(OolongMotion.settle, value: isLoading)
         .navigationTitle("赞过的")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
@@ -146,17 +148,15 @@ struct LikedView: View {
     }
 
     private func reload() async {
+        // The list stays, dimmed, until the new first page takes its
+        // place; switching 帖子/回复 holds the other list too.
         page = 0
-        withAnimation(OolongMotion.fadeOut) {
-            threads = []
-            replies = []
-        }
         hasMore = true
         errorMessage = nil
-        await loadMore()
+        await loadMore(replacing: true)
     }
 
-    private func loadMore() async {
+    private func loadMore(replacing: Bool = false) async {
         guard !isLoading, hasMore else { return }
         isLoading = true
         defer { isLoading = false }
@@ -165,22 +165,30 @@ struct LikedView: View {
             let result = try await FormAPI.shared.likes(replies: mode == .replies, page: next)
             if mode == .threads {
                 withAnimation(OolongMotion.settle) {
-                    threads.append(contentsOf: result.threads.filter { thread in
-                        !threads.contains { $0.id == thread.id }
-                    })
+                    if replacing {
+                        threads = result.threads
+                    } else {
+                        threads.append(contentsOf: result.threads.filter { thread in
+                            !threads.contains { $0.id == thread.id }
+                        })
+                    }
                 }
             } else {
                 withAnimation(OolongMotion.settle) {
-                    replies.append(contentsOf: result.replies.filter { reply in
-                        !replies.contains { $0.id == reply.id }
-                    })
+                    if replacing {
+                        replies = result.replies
+                    } else {
+                        replies.append(contentsOf: result.replies.filter { reply in
+                            !replies.contains { $0.id == reply.id }
+                        })
+                    }
                 }
             }
             page = next
             hasMore = result.hasMore
         } catch {
             errorMessage = error.localizedDescription
-            hasMore = false
+            if !replacing { hasMore = false }
         }
     }
 }

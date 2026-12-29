@@ -18,6 +18,7 @@ struct ForumHomeView: View {
     @State private var showAllFollowed = false
     @State private var signing = false
     @State private var signMessage: String?
+    @State private var signFailed = false
     @State private var path: [String] = []
     @State private var confirmUnfollow: ForumSummary?
     /// The forum a long-press picked, for the pin/copy/unfollow menu: the menu
@@ -224,6 +225,10 @@ struct ForumHomeView: View {
             // Upstream's GlassTopBar puts its actions in one glass
             // capsule (actionsInCapsule = true): the sign button and
             // the layout toggle share a pill at the top right.
+            // Signed out, or with no forum followed, there is none to sign
+            // in to nor to lay out: the capsule stays away instead of
+            // offering buttons that lead nowhere.
+            if account.isSignedIn && (!followed.isEmpty || loadingFollowed || signing) {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 0) {
                     if signing {
@@ -239,7 +244,7 @@ struct ForumHomeView: View {
                                 .frame(width: 40, height: 40)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressButtonStyle(scale: 0.9))
                         .accessibilityLabel("一键签到")
                         .disabled(!account.isSignedIn || followed.isEmpty)
                     }
@@ -257,6 +262,7 @@ struct ForumHomeView: View {
                 .foregroundStyle(Color.primary)
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(Capsule().stroke(Color.primary.opacity(0.15), lineWidth: 1))
+            }
             }
     }
 
@@ -339,11 +345,20 @@ struct ForumHomeView: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             } else if followed.isEmpty {
-                Text("还没有关注的吧，进吧后点右上角的关注。")
-                    .font(.footnote)
-                    .foregroundStyle(OolongTheme.secondaryText)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                // Empty, not still looking: say so and point at what helps.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("还没有关注的吧")
+                        .font(.footnote.weight(.medium))
+                    Text("进吧后点右上角的关注，关注的吧会显示在这里。")
+                        .font(.footnote)
+                        .foregroundStyle(OolongTheme.secondaryText)
+                    Button("随便看看") {
+                        withAnimation(OolongMotion.glide) { router.selectedTab = 1 }
+                    }
+                    .font(.footnote.weight(.semibold))
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             } else {
                 LazyVGrid(columns: gridColumns, spacing: 12) {
                     ForEach(orderedFollowed.prefix(20)) { forum in
@@ -376,7 +391,16 @@ struct ForumHomeView: View {
             }
 
             if let signMessage {
-                Text(signMessage)
+                HStack(spacing: 10) {
+                    Text(signMessage)
+                        .contentTransition(.opacity)
+                    if signFailed {
+                        Spacer()
+                        Button("重试") { Task { await signFollowed() } }
+                            .font(.caption.weight(.semibold))
+                            .disabled(signing)
+                    }
+                }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(OolongTheme.emphasis)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -627,14 +651,15 @@ struct ForumHomeView: View {
             // An empty list is a real answer, not an error: it just means the
             // account follows nothing yet.
         } catch {
-            if followed.isEmpty { followedError = error.localizedDescription }
+            if followed.isEmpty { followedError = "无法加载：\(error.userMessage)" }
         }
     }
 
     private func signFollowed() async {
         guard !signing else { return }
         signing = true
-        signMessage = "签到中…"
+        signFailed = false
+        signMessage = "正在签到…"
         defer { signing = false }
         do {
             let report = try await SignAll.run { text in
@@ -648,7 +673,10 @@ struct ForumHomeView: View {
             }
             await loadFollowed(force: true)
         } catch {
-            signMessage = error.localizedDescription
+            // A failed check-in stays on screen with its reason and a way
+            // back, instead of clearing like a success note.
+            signFailed = true
+            signMessage = "无法签到：\(error.userMessage)"
         }
     }
 }

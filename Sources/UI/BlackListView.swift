@@ -9,6 +9,7 @@ struct BlackListView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var unblocking: Int64?
+    @State private var toast: PendingToast?
 
     var body: some View {
         List {
@@ -46,6 +47,9 @@ struct BlackListView: View {
                     }
                 }
                 .padding(.vertical, 2)
+                // Dimmed at once, as the server takes a moment to let it go
+                .opacity(unblocking == user.id ? 0.45 : 1)
+                .animation(OolongMotion.fadeOut, value: unblocking)
             }
             if hasMore && !isLoading {
                 LoadMoreButton { Task { await loadMore() } }
@@ -55,6 +59,7 @@ struct BlackListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await reload() }
         .task { await reload() }
+        .actionToast($toast)
 
         .modifier(PushDepthReporter())
     }
@@ -83,12 +88,44 @@ struct BlackListView: View {
         }
     }
 
+    /// Lifts every bar on `user` and takes them off the list, and offers
+    /// to put them back the way they were barred.
     private func unblock(_ user: BlackedUser) async {
+        guard let place = users.firstIndex(where: { $0.id == user.id }) else { return }
         unblocking = user.id
         defer { unblocking = nil }
+        // What they were barred from, asked before it is lifted, so undo
+        // restores that and not a guess.
+        let barred = try? await FormAPI.shared.blackInfo(targetUid: user.id)
         do {
             try await FormAPI.shared.setBlack(targetUid: user.id, follow: false, interact: false, chat: false)
             withAnimation(OolongMotion.dismiss) { users.removeAll { $0.id == user.id } }
+            toast = PendingToast(
+                text: "已取消拉黑\(user.name)",
+                buttonTitle: "撤销",
+                action: { Task { await putBack(user, place: place, barred: barred) } }
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func putBack(
+        _ user: BlackedUser, place: Int,
+        barred: BlackInfo?
+    ) async {
+        do {
+            try await FormAPI.shared.setBlack(
+                targetUid: user.id,
+                follow: barred?.follow ?? true,
+                interact: barred?.interact ?? true,
+                chat: barred?.chat ?? true
+            )
+            if !users.contains(where: { $0.id == user.id }) {
+                withAnimation(OolongMotion.settle) {
+                    users.insert(user, at: min(place, users.count))
+                }
+            }
         } catch {
             errorMessage = error.localizedDescription
         }

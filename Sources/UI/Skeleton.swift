@@ -49,6 +49,9 @@ struct SkeletonBar: View {
             .overlay { shimmer }
             .clipShape(shape)
             .accessibilityHidden(true)
+            // Placeholders leave the shared way (ContentSwap): fade out
+            // while the real rows condense in on settle.
+            .transition(OolongMotion.swap)
     }
 
     private var shape: AnyShape {

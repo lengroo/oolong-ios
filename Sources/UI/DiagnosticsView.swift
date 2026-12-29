@@ -8,6 +8,7 @@ struct DiagnosticsView: View {
     @ObservedObject private var store = DiagnosticsStore.shared
 
     @State private var showClearConfirm = false
+    @State private var expanded: Set<UUID> = []
 
     var body: some View {
         List {
@@ -18,27 +19,51 @@ struct DiagnosticsView: View {
                     .transition(.opacity)
             }
             ForEach(store.entries) { event in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(event.kind.label)
-                            .font(.caption2)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(OolongTheme.emphasisSoft, in: Capsule())
-                            .foregroundStyle(OolongTheme.emphasis)
-                        Text(event.message)
-                            .font(.subheadline)
-                        Spacer()
-                        Text(event.date, format: .dateTime.month().day().hour().minute())
-                            .font(.caption)
-                            .foregroundStyle(OolongTheme.secondaryText)
+                // A note opens in place: the detail unfolds under its
+                // row instead of taking the reader somewhere else.
+                Button {
+                    withAnimation(OolongMotion.settle) {
+                        if expanded.contains(event.id) {
+                            expanded.remove(event.id)
+                        } else {
+                            expanded.insert(event.id)
+                        }
                     }
-                    if !event.detail.isEmpty {
-                        Text(event.detail)
-                            .font(.footnote)
-                            .foregroundStyle(OolongTheme.secondaryText)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(event.kind.label)
+                                .font(.caption2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(OolongTheme.emphasisSoft, in: Capsule())
+                                .foregroundStyle(OolongTheme.emphasis)
+                            Text(event.message)
+                                .font(.subheadline)
+                                .foregroundStyle(Color.primary)
+                                .multilineTextAlignment(.leading)
+                            Spacer()
+                            Text(event.date, format: .dateTime.month().day().hour().minute())
+                                .font(.caption)
+                                .foregroundStyle(OolongTheme.secondaryText)
+                            if !event.detail.isEmpty {
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(OolongTheme.secondaryText)
+                                    .rotationEffect(.degrees(expanded.contains(event.id) ? 180 : 0))
+                            }
+                        }
+                        if !event.detail.isEmpty {
+                            Text(event.detail)
+                                .font(.footnote)
+                                .foregroundStyle(OolongTheme.secondaryText)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(expanded.contains(event.id) ? nil : 2)
+                        }
                     }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
         }
         .animation(OolongMotion.settle, value: store.entries.count)

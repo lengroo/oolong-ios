@@ -137,17 +137,7 @@ struct ForumChip: View {
 /// not for counts.
 struct CountPill: View {
     let count: Int
-
-    var body: some View {
-        if count > 0 {
-            Text(count > 99 ? "99+" : "\(count)")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Color.red, in: Capsule())
-        }
-    }
+    var body: some View { CountBadge(count: count) }
 }
 
 /// A thread's preview pictures: one wide picture on its own, several as a square grid,
@@ -233,6 +223,8 @@ struct TagBadge: View {
             .padding(.vertical, 2)
             .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .foregroundStyle(tint)
+            .contentTransition(.opacity)
+            .animation(OolongMotion.snap, value: text)
     }
 }
 
@@ -240,19 +232,31 @@ struct TagBadge: View {
 struct ErrorBanner: View {
     let message: String
     var retry: (() -> Void)?
+    /// Opens signing in, when the page has one to offer: without an account
+    /// (or with a login that ran out) reloading can't help, signing in does,
+    /// and the page loads again once back.
+    var onLogin: (() -> Void)?
+
+    private var needsLogin: Bool {
+        message.contains("未登录") || message.contains("还没有登录") || message.contains("先登录") || message.contains("登录已过期")
+    }
+    private var offline: Bool { message.contains("无法连接网络") || message.contains("网络") }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
             Text(message).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-            if let retry {
-                Button("重试", action: retry).font(.footnote.weight(.semibold))
+            if needsLogin, let onLogin {
+                Button("登录", action: onLogin).font(.footnote.weight(.semibold))
+            } else if let retry, !needsLogin {
+                Button("重新加载", action: retry).font(.footnote.weight(.semibold))
             }
         }
         .foregroundStyle(OolongTheme.errorText)
         .padding(10)
         .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .padding(.horizontal, OolongTheme.padding)
+        .retryOnReconnect(enabled: offline && retry != nil) { retry?() }
     }
 }
 
@@ -275,6 +279,9 @@ struct EmptyHint: View {
     let title: String
     var systemImage: String = "tray"
     var detail: String?
+    /// What helps from here (sign in, go look around), when there is one.
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 12) {
@@ -294,6 +301,12 @@ struct EmptyHint: View {
                     .font(.caption)
                     .foregroundStyle(OolongTheme.secondaryText.opacity(0.8))
                     .multilineTextAlignment(.center)
+            }
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .tint(OolongTheme.accentText)
             }
         }
         .frame(maxWidth: .infinity)
@@ -367,7 +380,7 @@ struct LoadMoreFooter: View {
                 ProgressView().tint(OolongTheme.accent)
             } else if let errorMessage {
                 HStack(spacing: 8) {
-                    Text(errorMessage)
+                    Text(errorMessage.hasPrefix("无法") ? errorMessage : "无法加载：\(errorMessage)")
                         .font(.caption)
                         .foregroundStyle(OolongTheme.errorText)
                         .lineLimit(1)
@@ -385,6 +398,9 @@ struct LoadMoreFooter: View {
             Spacer()
         }
         .frame(height: 56)
+        .retryOnReconnect(enabled: errorMessage != nil && retry != nil) { retry?() }
+        .animation(OolongMotion.fadeIn, value: isLoading)
+        .animation(OolongMotion.fadeIn, value: errorMessage)
     }
 }
 
@@ -403,11 +419,12 @@ struct CapsuleTabRow<T: Hashable>: View {
             ForEach(tabs, id: \.self) { tab in
                 let active = tab == selection
                 Button {
-                    withAnimation(.snappy(duration: 0.25)) { selection = tab }
+                    withAnimation(OolongMotion.glide) { selection = tab }
                 } label: {
                     Text(label(tab))
                         .font(.subheadline.weight(active ? .semibold : .regular))
                         .foregroundStyle(active ? Color.primary : OolongTheme.secondaryText)
+                        .animation(OolongMotion.glide, value: active)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
                         .background {
@@ -426,3 +443,73 @@ struct CapsuleTabRow<T: Hashable>: View {
     }
 }
 
+
+/// A short note that can be ignored, with one way to act on it — upstream's
+/// toast with an action (undo a deletion, sign in again, open what a link
+/// leads to). It floats over the page instead of stopping it the way a
+/// dialog does, and goes away on its own; while VoiceOver is running it
+/// stays until the next one, so it can always be re-read.
+struct PendingToast: Identifiable {
+    let id = UUID()
+    let text: String
+    var buttonTitle: String?
+    var action: (() -> Void)?
+    /// Called when the toast goes away without its button being tapped, for
+    /// what an undo was holding back (a deleted message's picture file).
+    var onExpire: (() -> Void)?
+}
+
+private struct ActionToastModifier: ViewModifier {
+    @Binding var toast: PendingToast?
+    /// How far above the bottom edge it floats: pages with the floating tab
+    /// bar under them lift it clear of the bar.
+    var bottomPadding: CGFloat = 24
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if let toast {
+                    HStack(spacing: 12) {
+                        Text(toast.text)
+                            .font(.footnote.weight(.medium))
+                            .lineLimit(2)
+                        if let buttonTitle = toast.buttonTitle {
+                            Button(buttonTitle) {
+                                let action = toast.action
+                                self.toast = nil
+                                action?()
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(OolongTheme.accentText)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, bottomPadding)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(OolongMotion.settle, value: toast?.id)
+            .task(id: toast?.id) {
+                guard let current = toast, !voiceOverEnabled else { return }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled, toast?.id == current.id else { return }
+                toast = nil
+                current.onExpire?()
+            }
+    }
+}
+
+extension View {
+    /// Shows `toast` floating over this page until it is acted on or five
+    /// seconds pass. A caller replacing a toast that holds something back
+    /// expires the old one itself before assigning the new one.
+    func actionToast(_ toast: Binding<PendingToast?>, bottomPadding: CGFloat = 24) -> some View {
+        modifier(ActionToastModifier(toast: toast, bottomPadding: bottomPadding))
+    }
+}

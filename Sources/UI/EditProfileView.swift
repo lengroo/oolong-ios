@@ -9,6 +9,7 @@ import UIKit
 /// (POST c/c/img/portrait, multipart field "pic").
 struct EditProfileView: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var account: AccountModel
     let uid: Int64
     let onSaved: () -> Void
 
@@ -24,6 +25,7 @@ struct EditProfileView: View {
     @State private var errorMessage: String?
     @State private var showSexPicker = false
     @State private var introTooLong = false
+    @State private var showDiscardConfirm = false
 
     init(user: TiebaUser, uid: Int64, onSaved: @escaping () -> Void) {
         self.uid = uid
@@ -39,6 +41,23 @@ struct EditProfileView: View {
     /// just close the page, upstream's EditProfileViewModel.save.
     private var changed: Bool {
         nickName != user.displayName || sex != user.sex || intro != user.displayIntro
+    }
+
+    /// Whether there are edits the server would take, which needs a
+    /// nickname that is not blank.
+    private var canSave: Bool {
+        changed && !nickName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Edits are not lost to a stray back: leaving with unsaved changes
+    /// asks first, and while saving there is no leaving at all.
+    private func leave() {
+        if saving { return }
+        if changed {
+            showDiscardConfirm = true
+        } else {
+            dismiss()
+        }
     }
 
     /// The counter upstream shows: characters except whitespace, max 500.
@@ -78,7 +97,7 @@ struct EditProfileView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .disabled(uploading)
+                    .disabled(uploading || saving)
                     Spacer()
                 }
                 .listRowBackground(Color.clear)
@@ -131,7 +150,18 @@ struct EditProfileView: View {
         }
         .navigationTitle("编辑资料")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .interactiveDismissDisabled(changed || saving)
         .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button {
+                    leave()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 17, weight: .semibold))
+                }
+                .accessibilityLabel("返回")
+            }
             ToolbarItem(placement: .navigationBarTrailing) {
                 if saving {
                     ProgressView()
@@ -139,9 +169,14 @@ struct EditProfileView: View {
                     Button(action: { Task { await save() } }) {
                         Image(systemName: "checkmark")
                     }
-                    .disabled(nickName.isEmpty)
+                    .disabled(!canSave)
+                    .accessibilityLabel("保存资料")
                 }
             }
+        }
+        .confirmationDialog("放弃未保存的修改？", isPresented: $showDiscardConfirm) {
+            Button("放弃修改", role: .destructive) { dismiss() }
+            Button("继续编辑", role: .cancel) {}
         }
         .photosPicker(isPresented: $showPicker, selection: $pickedItem, matching: .images)
         .onChange(of: showPicker) { _ in
@@ -177,7 +212,7 @@ struct EditProfileView: View {
             dismiss()
             return
         }
-        guard !nickName.isEmpty, !saving else { return }
+        guard canSave, !saving else { return }
         saving = true
         defer { saving = false }
         do {
@@ -185,6 +220,9 @@ struct EditProfileView: View {
                 nickName: nickName, sex: sex, intro: intro,
                 birthdayShown: user.birthdayShown, birthdayTime: user.birthdayTime
             )
+            // The pages showing the user's own profile show it as edited
+            // at once, without waiting for a refresh to notice.
+            account.applyOwnProfileEdits(nickName: nickName, sex: sex, intro: intro)
             onSaved()
             dismiss()
         } catch {
@@ -207,6 +245,7 @@ struct EditProfileView: View {
                 if let fresh = try? await ProtobufAPI.shared.userProfile(uid: uid),
                    let freshUser = fresh.user {
                     user = freshUser
+                    account.applyOwnPortrait(freshUser.portrait)
                 }
                 onSaved()
             }

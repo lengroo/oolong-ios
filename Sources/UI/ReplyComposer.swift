@@ -107,8 +107,15 @@ struct ReplyComposer: View {
                 }
 
                 if let errorMessage {
-                    Text(errorMessage).font(.footnote).foregroundStyle(OolongTheme.errorText).padding(.horizontal)
-                        .transition(.opacity)
+                    HStack(spacing: 10) {
+                        Text(errorMessage).font(.footnote).foregroundStyle(OolongTheme.errorText)
+                        Spacer()
+                        Button("重新发送") { Task { await send() } }
+                            .font(.footnote.weight(.semibold))
+                            .disabled(isSending)
+                    }
+                    .padding(.horizontal)
+                    .transition(.opacity)
                 }
 
                 if !pickedData.isEmpty && !uploading {
@@ -218,9 +225,16 @@ struct ReplyComposer: View {
         guard !pickedData.isEmpty else { return }
         uploading = true
         defer { uploading = false }
+        // Only the pictures that went up leave the queue: one that failed
+        // stays picked (and in the draft) for the next try, and sending
+        // again after only the text failed uploads nothing twice.
+        var remaining: [Data] = []
         for data in pickedData {
             do {
-                guard let image = UIImage(data: data) else { continue }
+                guard let image = UIImage(data: data) else {
+                    remaining.append(data)
+                    continue
+                }
                 let token = try await ImageUploader.upload(
                     image: image,
                     forumName: forumName,
@@ -229,11 +243,12 @@ struct ReplyComposer: View {
                 if !content.isEmpty && !content.hasSuffix("\n") { content += "\n" }
                 content += token
             } catch {
-                errorMessage = error.localizedDescription
+                remaining.append(data)
+                errorMessage = "无法上传图片：\(error.userMessage)"
             }
         }
-        picked = []
-        pickedData = []
+        pickedData = remaining
+        if remaining.isEmpty { picked = [] }
     }
 
     private var draftKey: String {
@@ -247,11 +262,11 @@ struct ReplyComposer: View {
     private func restoreDraft() {
         guard !restored else { return }
         restored = true
-        guard content.isEmpty,
-              let draft = DraftStore.shared.replyDraft(threadId: threadId, postId: replyTo?.id ?? 0)
+        guard let draft = DraftStore.shared.replyDraft(threadId: threadId, postId: replyTo?.id ?? 0)
         else { return }
-        content = draft.text
-        pickedData = DraftStore.shared.pictureData(draft)
+        // Join what was left here instead of replacing what is already typed.
+        content = [draft.text, content].filter { !$0.isEmpty }.joined(separator: "\n")
+        if pickedData.isEmpty { pickedData = DraftStore.shared.pictureData(draft) }
     }
 
     private func saveDraft() {
@@ -275,8 +290,12 @@ struct ReplyComposer: View {
     }
 
     private func send() async {
+        guard !isSending else { return }
         // Pictures picked but not yet uploaded go up first, so a send never drops them.
         if !pickedData.isEmpty { await uploadPicked() }
+        // An upload that failed keeps its pictures picked; sending the text
+        // alone would drop them, so stop here with the draft intact.
+        if !pickedData.isEmpty { saveDraft(); return }
         isSending = true
         errorMessage = nil
         defer { isSending = false }
@@ -301,11 +320,15 @@ struct ReplyComposer: View {
             onSent?(result)
             dismiss()
         } catch let error as CaptchaRequired {
-            // The post waits on the verification; the answer retries it from the sheet.
+            // The post waits on the verification; the answer retries it from
+            // the sheet, which opens by itself. The draft is kept meanwhile.
             captchaAnswer = nil
+            saveDraft()
             captcha = error.challenge
         } catch {
-            errorMessage = error.localizedDescription
+            // What was written stays: in the editor and in the draft.
+            saveDraft()
+            errorMessage = "无法发送：\(error.userMessage)"
         }
     }
 }

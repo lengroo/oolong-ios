@@ -53,6 +53,17 @@ struct ForumThreadListView: View {
         case custom(ForumTab)
     }
     @State private var selectedTab: ListTab = .latest
+    /// The tab and sort the list on screen belongs to, to go back to when
+    /// a switch cannot be loaded: the label never tells what the list
+    /// is not.
+    @State private var shownTab: ListTab = .latest
+    @State private var shownSortType = 0
+    /// Choices put back after a failed switch, whose reloads are not
+    /// wanted: their list is already on screen.
+    @State private var suppressReloads = 0
+    /// Where the held list had paged to, restored when a reload fails.
+    @State private var heldPage = 0
+    @State private var heldHasMore = true
     @State private var sheet: Sheet?
     @State private var ruleText: String?
     @State private var ruleError: String?
@@ -104,11 +115,13 @@ struct ForumThreadListView: View {
     private enum Sheet: Identifiable {
         case composer
         case rule
+        case detail
 
         var id: String {
             switch self {
             case .composer: return "composer"
             case .rule: return "rule"
+            case .detail: return "detail"
             }
         }
     }
@@ -163,6 +176,7 @@ struct ForumThreadListView: View {
                 // The sort menu no longer offers 按热度 (it is a tab now), so a
                 // stored 2 falls back to the default order.
                 if sortType == 2 { sortType = 0 }
+                shownSortType = sortType
                 sortApplied = true
             }
             if !didLoad {
@@ -199,6 +213,8 @@ struct ForumThreadListView: View {
                     Task { await reload() }
                 }, tabs: tabs)
                 .environmentObject(account)
+            case .detail:
+                forumDetailSheet
             case .rule:
                 NavigationStack {
                     ScrollView {
@@ -232,8 +248,11 @@ struct ForumThreadListView: View {
             PhotoViewer(images: request.images, startIndex: request.startIndex, threadId: request.threadId, forumId: request.forumId, loadReplies: request.loadReplies, loadSubReplies: request.loadSubReplies)
         }
         .onChange(of: sortType) { _ in
-            ForumSortStore.save(sortType, for: forumName)
-            Task { await reload() }
+            if suppressReloads > 0 {
+                suppressReloads -= 1
+            } else {
+                Task { await reload() }
+            }
         }
 
         .modifier(PushDepthReporter())
@@ -257,12 +276,29 @@ struct ForumThreadListView: View {
     private var forumToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                Button {
-                    Task { await loadRule() }
-                } label: {
-                    Label("查看吧规", systemImage: "doc.text")
+                // Until the forum is known only sharing works, so only
+                // that is there. Unfollowing sits at the end, in red.
+                if forum != nil {
+                    Button {
+                        if account.isSignedIn {
+                            sheet = .composer
+                        } else {
+                            rowActions.showLogin = true
+                        }
+                    } label: {
+                        Label("发帖", systemImage: "square.and.pencil")
+                    }
+                    Button {
+                        sheet = .detail
+                    } label: {
+                        Label("吧详情", systemImage: "info.circle")
+                    }
+                    Button {
+                        Task { await loadRule() }
+                    } label: {
+                        Label("查看吧规", systemImage: "doc.text")
+                    }
                 }
-                .disabled(forum == nil)
                 if let forumShareURL {
                     ShareLink(item: forumShareURL) {
                         Label("分享", systemImage: "square.and.arrow.up")
@@ -351,7 +387,7 @@ struct ForumThreadListView: View {
                             signBusy: signBusy,
                             onToggleFollow: { Task { await toggleFollow() } },
                             onSign: { Task { await signToday() } },
-                            onOpenRules: { Task { await loadRule() } }
+                            onOpenRules: { sheet = .detail }
                         )
                     }
                     .background(
@@ -387,7 +423,7 @@ struct ForumThreadListView: View {
                 Section {
                     // 置顶折叠 opens the section as one row ("置顶（N）") instead of
                     // showing the first two threads.
-                    if settings.forumTopsFolded, !pinnedExpanded {
+                    if settings.forumTopsFolded, pinnedFoldable, !pinnedExpanded {
                         Button {
                             withAnimation(OolongMotion.settle) { pinnedExpanded = true }
                         } label: {
@@ -404,20 +440,29 @@ struct ForumThreadListView: View {
                         }
                         .buttonStyle(PressButtonStyle(scale: 0.95))
                     } else {
-                        ForEach(pinnedThreads.prefix(pinnedExpanded ? pinnedThreads.count : min(2, pinnedThreads.count))) { thread in
+                        ForEach(pinnedThreads.prefix(pinnedExpanded || !pinnedFoldable ? pinnedThreads.count : min(2, pinnedThreads.count))) { thread in
                         NavigationLink {
                             ThreadDetailView(thread: thread, forumName: forumName)
                         } label: {
                             HStack(spacing: 8) {
                                 TagBadge(text: "置顶")
-                                Text(thread.title.isEmpty ? "（无标题）" : thread.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
+                                if let reason = blockRules.foldedReason(for: thread) {
+                                    Image(systemName: "eye.slash")
+                                        .foregroundStyle(OolongTheme.secondaryText)
+                                    Text("已屏蔽：\(reason)")
+                                        .font(.subheadline)
+                                        .foregroundStyle(OolongTheme.secondaryText)
+                                        .lineLimit(1)
+                                } else {
+                                    Text(thread.title.isEmpty ? "（无标题）" : thread.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                }
                             }
                             .padding(.vertical, 4)
                         }
                     }
-                    if pinnedThreads.count > 2 {
+                    if pinnedFoldable && pinnedThreads.count > 2 {
                         Button {
                             withAnimation(OolongMotion.settle) { pinnedExpanded.toggle() }
                         } label: {
@@ -512,14 +557,26 @@ struct ForumThreadListView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .opacity(isLoading && didLoad && !threads.isEmpty ? 0.55 : 1)
+        .animation(OolongMotion.settle, value: isLoading)
         .id("forumTop")
     }
 
 
-    /// The pinned threads, kept out of the main list. Blocked ones are removed like the rest,
-    /// and a blocked forum's threads are removed in the forum itself too, as upstream now does.
+    /// The pinned threads, kept out of the main list. One the rules let
+    /// show leads, as the fold button sits on the first; blocked ones
+    /// that stay visible follow, folded to their reason.
     private var pinnedThreads: [ThreadSummary] {
-        threads.filter { $0.isTop && !blockedForums.isBlocked($0) && !blockRules.shouldRemove($0) && !blockRules.shouldHide($0) }
+        threads
+            .filter { $0.isTop && !blockedForums.isBlocked($0) && !blockRules.shouldRemove($0) && !blockRules.shouldHide($0) }
+            .sorted { (blockRules.foldedReason(for: $0) == nil ? 0 : 1) < (blockRules.foldedReason(for: $1) == nil ? 0 : 1) }
+    }
+
+    /// Whether the pinned section may fold to its first thread: one line
+    /// alone is not worth folding, and neither is a blocked first line.
+    private var pinnedFoldable: Bool {
+        pinnedThreads.count >= 2
+            && pinnedThreads.first.map { blockRules.foldedReason(for: $0) == nil } == true
     }
 
     /// The main list, without the pinned threads.
@@ -533,7 +590,7 @@ struct ForumThreadListView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 tabButton(.good, label: "精华")
-                tabButton(.latest, label: "最新")
+                tabButton(.latest, label: selectedTab == .latest && sortType == 1 ? "最新 · 发帖" : "最新")
                 tabButton(.hot, label: "热门")
                 ForEach(tabs) { tab in
                     tabButton(.custom(tab), label: tab.tabName)
@@ -686,6 +743,69 @@ struct ForumThreadListView: View {
         signedToday = entry.isSigned
     }
 
+    /// What there is to know about the forum: its name, slogan, counts
+    /// and the account's level in it, with the rules a tap away. The
+    /// menu and the header both open it.
+    @ViewBuilder
+    private var forumDetailSheet: some View {
+        NavigationStack {
+            ScrollView {
+                if let forum {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack(spacing: 12) {
+                            AvatarView(url: forum.avatarURL, name: forum.name, size: 64, ring: true)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(forum.name.bidiIsolated)吧")
+                                    .font(.title3.weight(.bold))
+                                if !forum.slogan.isEmpty {
+                                    Text(forum.slogan)
+                                        .font(.subheadline)
+                                        .foregroundStyle(OolongTheme.secondaryText)
+                                }
+                            }
+                        }
+                        HStack(spacing: 24) {
+                            detailStat(value: forum.memberNum.abbreviated, label: "关注")
+                            detailStat(value: forum.threadNum.abbreviated, label: "主题")
+                            detailStat(value: forum.postNum.abbreviated, label: "帖子")
+                            if forum.userLevel > 0 {
+                                detailStat(
+                                    value: forum.levelName.isEmpty ? "LV\(forum.userLevel)" : "\(forum.levelName) LV\(forum.userLevel)",
+                                    label: "我的等级"
+                                )
+                            }
+                        }
+                        Button {
+                            Task { await loadRule() }
+                        } label: {
+                            Label("查看吧规", systemImage: "doc.text")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(OolongTheme.padding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    ProgressView().padding()
+                }
+            }
+            .navigationTitle("吧详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { sheet = nil }
+                }
+            }
+        }
+    }
+
+    private func detailStat(value: String, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value).font(.system(size: 18, weight: .bold))
+            Text(label).font(.caption).foregroundStyle(OolongTheme.secondaryText)
+        }
+    }
+
     /// The forum's rules, from c/f/forum/forumRuleDetail.
     private func loadRule() async {
         guard let id = forum?.id, id != 0 else { return }
@@ -772,13 +892,17 @@ struct ForumThreadListView: View {
         // Loading already: the gate remembers this reload and loadMore runs
         // it when the current page lands (discarding that page).
         guard loadGate.requestReload(isLoading: isLoading) else { return }
+        // The list stays, dimmed, until the new tab or order comes and
+        // takes its place; clearing it first left a failure with nothing
+        // and a label telling what the list was not.
+        heldPage = page
+        heldHasMore = hasMore
         page = 0
-        withAnimation(OolongMotion.fadeOut) { threads = [] }
         hasMore = true
-        await loadMore(refresh: true)
+        await loadMore(refresh: true, replacing: true)
     }
 
-    private func loadMore(refresh: Bool = false) async {
+    private func loadMore(refresh: Bool = false, replacing: Bool = false) async {
         guard !isLoading, hasMore else { return }
         isLoading = true
         errorMessage = nil
@@ -794,6 +918,7 @@ struct ForumThreadListView: View {
         // keep asking for the next page, at most 3 in a row, instead of
         // stopping with a wrong "没有更多了". Upstream trusts pageHasMore alone.
         var addedAny = false
+        var failed = false
         var attempts = 0
         while hasMore, attempts < 3 {
             attempts += 1
@@ -870,6 +995,18 @@ struct ForumThreadListView: View {
                     }
                 }
                 if !result.tabs.isEmpty { tabs = result.tabs }
+                if replacing && next == 1 {
+                    // The new list takes the held one's place.
+                    withAnimation(OolongMotion.settle) { threads = result.threads }
+                    if !result.threads.isEmpty { addedAny = true }
+                    page = next
+                    hasMore = result.page.hasMore
+                    shownTab = selectedTab
+                    shownSortType = sortType
+                    ForumSortStore.save(sortType, for: forumName)
+                    if !result.threads.isEmpty { break }
+                    continue
+                }
                 let fresh = result.threads.filter { thread in
                     !threads.contains { $0.id == thread.id }
                 }
@@ -881,13 +1018,30 @@ struct ForumThreadListView: View {
             } catch {
                 // A stale load's failure is not this selection's error.
                 guard loadGate.isCurrent(generation) else { return }
-                errorMessage = error.localizedDescription
-                hasMore = false
+                if replacing && !threads.isEmpty {
+                    // The held list is still the one before: the choice
+                    // goes back to it, and paging resumes where it was.
+                    page = heldPage
+                    hasMore = heldHasMore
+                    if selectedTab != shownTab || sortType != shownSortType {
+                        if sortType != shownSortType { suppressReloads += 1 }
+                        selectedTab = shownTab
+                        sortType = shownSortType
+                        showToast("刷新失败，已回到之前的列表")
+                    } else {
+                        errorMessage = error.localizedDescription
+                    }
+                } else {
+                    errorMessage = error.localizedDescription
+                    hasMore = false
+                }
+                failed = true
+                break
             }
         }
         // Three pages in a row added nothing: nothing more is coming from the
         // client's view, so show the end instead of stalling silently.
-        if !addedAny { hasMore = false }
+        if !addedAny && !failed { hasMore = false }
     }
 }
 

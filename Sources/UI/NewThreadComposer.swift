@@ -40,6 +40,7 @@ struct NewThreadComposer: View {
     private var hasDraft: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !pickedData.isEmpty
     }
 
     var body: some View {
@@ -133,8 +134,15 @@ struct NewThreadComposer: View {
                 }
 
                 if let errorMessage {
-                    Text(errorMessage).font(.footnote).foregroundStyle(OolongTheme.errorText).padding(.horizontal)
-                        .transition(.opacity)
+                    HStack(spacing: 10) {
+                        Text(errorMessage).font(.footnote).foregroundStyle(OolongTheme.errorText)
+                        Spacer()
+                        Button("重新发布") { Task { await send() } }
+                            .font(.footnote.weight(.semibold))
+                            .disabled(isSending)
+                    }
+                    .padding(.horizontal)
+                    .transition(.opacity)
                 }
 
                 if !pickedData.isEmpty && !uploading {
@@ -246,9 +254,16 @@ struct NewThreadComposer: View {
         guard !pickedData.isEmpty else { return }
         uploading = true
         defer { uploading = false }
+        // Only the pictures that went up leave the queue: one that failed
+        // stays picked (and in the draft) for the next try, and sending
+        // again after only the text failed uploads nothing twice.
+        var remaining: [Data] = []
         for data in pickedData {
             do {
-                guard let image = UIImage(data: data) else { continue }
+                guard let image = UIImage(data: data) else {
+                    remaining.append(data)
+                    continue
+                }
                 let token = try await ImageUploader.upload(
                     image: image,
                     forumName: forumName,
@@ -257,11 +272,12 @@ struct NewThreadComposer: View {
                 if !content.isEmpty && !content.hasSuffix("\n") { content += "\n" }
                 content += token
             } catch {
-                errorMessage = error.localizedDescription
+                remaining.append(data)
+                errorMessage = "无法上传图片：\(error.userMessage)"
             }
         }
-        picked = []
-        pickedData = []
+        pickedData = remaining
+        if remaining.isEmpty { picked = [] }
     }
 
     private func optionCapsule(_ title: String, icon: String? = nil) -> some View {
@@ -281,15 +297,15 @@ struct NewThreadComposer: View {
         restored = true
         guard let draft else { return }
         draftKey = draft.key
-        title = draft.title
-        content = draft.text
+        if title.isEmpty { title = draft.title }
+        content = [draft.text, content].filter { !$0.isEmpty }.joined(separator: "\n")
         hiddenFromProfile = draft.hiddenFromProfile
         statement = draft.statement
         if let tabId = draft.tabId {
             selectedTab = tabs.first { $0.tabId == tabId }
                 ?? ForumTab(tabId: tabId, tabName: draft.tabName, tabType: 15)
         }
-        pickedData = DraftStore.shared.pictureData(draft)
+        if pickedData.isEmpty { pickedData = DraftStore.shared.pictureData(draft) }
     }
 
     private func saveDraft() {
@@ -310,8 +326,12 @@ struct NewThreadComposer: View {
     }
 
     private func send() async {
+        guard !isSending else { return }
         // Pictures picked but not yet uploaded go up first, so a send never drops them.
         if !pickedData.isEmpty { await uploadPicked() }
+        // An upload that failed keeps its pictures picked; sending the text
+        // alone would drop them, so stop here with the draft intact.
+        if !pickedData.isEmpty { saveDraft(); return }
         isSending = true
         errorMessage = nil
         defer { isSending = false }
@@ -334,11 +354,15 @@ struct NewThreadComposer: View {
             onPosted(tid)
             dismiss()
         } catch let error as CaptchaRequired {
-            // The post waits on the verification; the answer retries it from the sheet.
+            // The post waits on the verification; the answer retries it from
+            // the sheet, which opens by itself. The draft is kept meanwhile.
             captchaAnswer = nil
+            saveDraft()
             captcha = error.challenge
         } catch {
-            errorMessage = error.localizedDescription
+            // What was written stays: in the editor and in the draft.
+            saveDraft()
+            errorMessage = "无法发送：\(error.userMessage)"
         }
     }
 }

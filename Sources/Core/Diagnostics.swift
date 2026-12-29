@@ -46,6 +46,10 @@ final class DiagnosticsStore: ObservableObject {
     static let maxEntries = 200
 
     @Published private(set) var entries: [Event] = []
+    /// The previous launch crashed and its note was just picked up: said
+    /// once, as a toast the user can ignore, not on every launch after —
+    /// the entry itself stays in the log either way.
+    private(set) var crashedLastLaunch = false
 
     private static var fileURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
@@ -72,6 +76,7 @@ final class DiagnosticsStore: ObservableObject {
         // A crash leaves its note in a side file; it becomes one entry on the next launch.
         if let url = Self.crashFileURL,
            let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty {
+            crashedLastLaunch = true
             entries.insert(Event(kind: .crash, message: "上次启动崩溃", detail: text), at: 0)
             entries = Array(entries.prefix(Self.maxEntries))
             try? FileManager.default.removeItem(at: url)

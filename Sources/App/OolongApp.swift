@@ -66,6 +66,12 @@ struct RootView: View {
         }
     }
     @State private var showSearch = false
+    /// What launch has to say — a login that ran out, a crash last time —
+    /// waits in a toast that can be ignored instead of stopping the user
+    /// with a sheet or a dialog, the way upstream now does it.
+    @State private var launchToast: PendingToast?
+    @State private var showRelogin = false
+    @State private var showCrashLog = false
     /// The shared namespace for page heroes (upstream's pageHero): an avatar in
     /// a list and the same avatar in the profile it opens fly between each
     /// other through this while the page slides.
@@ -367,10 +373,40 @@ struct RootView: View {
         }
         .environment(\.heroNamespace, heroNamespace)
         .task {
+            if DiagnosticsStore.shared.crashedLastLaunch {
+                launchToast = PendingToast(
+                    text: "上次启动崩溃了",
+                    buttonTitle: "查看",
+                    action: { showCrashLog = true }
+                )
+            }
             await account.refreshUser()
         }
-        .sheet(isPresented: Binding(get: { account.sessionInvalid }, set: { if !$0 { account.sessionInvalid = false } })) {
+        .onChange(of: account.sessionInvalid) { invalid in
+            guard invalid else { return }
+            launchToast = PendingToast(
+                text: "登录已失效",
+                buttonTitle: "重新登录",
+                action: {
+                    account.sessionInvalid = false
+                    showRelogin = true
+                },
+                onExpire: { account.sessionInvalid = false }
+            )
+        }
+        .actionToast($launchToast, bottomPadding: 96)
+        .sheet(isPresented: $showRelogin) {
             WebLoginView(notice: "登录已失效，请重新登录").environmentObject(account)
+        }
+        .sheet(isPresented: $showCrashLog) {
+            NavigationStack {
+                DiagnosticsView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { showCrashLog = false }
+                        }
+                    }
+            }
         }
         .fullScreenCover(isPresented: $showSearch) {
             SearchView(onClose: { showSearch = false })

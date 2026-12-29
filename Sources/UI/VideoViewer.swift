@@ -86,9 +86,24 @@ struct VideoViewer: View {
                 Color.black.ignoresSafeArea()
 
                 VStack(spacing: 0) {
+                    if let failure = model.failure {
+                        VStack(spacing: 10) {
+                            Image(systemName: "play.slash").font(.title2)
+                            Text(failure).font(.subheadline)
+                            Button("重试") { model.open(video.playURL) }
+                                .font(.subheadline.weight(.semibold))
+                                .buttonStyle(.bordered)
+                                .tint(.white)
+                        }
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(maxWidth: .infinity)
+                        .aspectRatio(video.aspect > 0 ? video.aspect : 16.0 / 9.0, contentMode: .fit)
+                        .background(Color.black)
+                    } else {
                     PlayerSurface(player: model.player)
                         .aspectRatio(video.aspect > 0 ? video.aspect : 16.0 / 9.0, contentMode: .fit)
                         .background(Color.black)
+                    }
 
                     controls
 
@@ -111,7 +126,7 @@ struct VideoViewer: View {
                             Image(systemName: "square.and.arrow.down")
                         }
                     }
-                    .disabled(saving)
+                    .disabled(saving || model.failure != nil)
                 }
             }
             .overlay(alignment: .bottom) {
@@ -130,6 +145,7 @@ struct VideoViewer: View {
             .onAppear {
                 model.open(video.playURL)
             }
+            .retryOnReconnect(enabled: model.failure != nil) { model.open(video.playURL) }
             .onDisappear {
                 model.stop()
             }
@@ -180,15 +196,16 @@ struct VideoViewer: View {
     }
 
     private func save() async {
-        guard let url = video.playURL else { return }
+        guard !saving, let url = video.playURL else { return }
         saving = true
+        withAnimation(OolongMotion.fadeIn) { notice = "正在保存…" }
         defer { saving = false }
         do {
             let local = try await VideoDownloader.download(url)
             try await VideoSaver.save(local)
             withAnimation(OolongMotion.fadeIn) { notice = "已保存到相册" }
         } catch {
-            withAnimation(OolongMotion.fadeIn) { notice = error.localizedDescription }
+            withAnimation(OolongMotion.fadeIn) { notice = "无法保存：\(error.userMessage)" }
         }
     }
 }
@@ -238,6 +255,10 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var progress: Double = 0
     @Published private(set) var duration: Double = 0
     @Published private(set) var elapsed: Double = 0
+    /// Why playback couldn't start, in the user's words; nil while it can.
+    @Published private(set) var failure: String?
+    private var statusObserver: NSKeyValueObservation?
+    private var failObserver: NSObjectProtocol?
 
     private(set) var player: AVPlayer?
     private var timeObserver: Any?
@@ -247,8 +268,26 @@ final class PlayerModel: ObservableObject {
     var durationText: String { Self.format(duration) }
 
     func open(_ url: URL?) {
-        guard let url else { return }
+        guard let url else { failure = "无法播放这个视频"; return }
+        failure = nil
         let item = AVPlayerItem(url: url)
+        statusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            Task { @MainActor in
+                self?.isPlaying = false
+                self?.failure = (item.error?.isNetworkError ?? false) ? "无法连接网络" : "无法播放这个视频"
+            }
+        }
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
+        failObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+        ) { [weak self] note in
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            Task { @MainActor in
+                self?.isPlaying = false
+                self?.failure = (error?.isNetworkError ?? false) ? "无法连接网络" : "无法播放这个视频"
+            }
+        }
         let player = AVPlayer(playerItem: item)
         player.allowsExternalPlayback = true
         self.player = player
@@ -319,6 +358,10 @@ final class PlayerModel: ObservableObject {
             NotificationCenter.default.removeObserver(endObserver)
         }
         endObserver = nil
+        statusObserver?.invalidate()
+        statusObserver = nil
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
+        failObserver = nil
         player?.pause()
         player = nil
         isPlaying = false
@@ -372,7 +415,7 @@ enum VideoSaver {
                 if success {
                     continuation.resume()
                 } else {
-                    continuation.resume(throwing: SaveError.failed(error?.localizedDescription ?? "保存失败"))
+                    continuation.resume(throwing: SaveError.failed("无法保存：\(error?.userMessage ?? "未知错误")"))
                 }
             }
         }

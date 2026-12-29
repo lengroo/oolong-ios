@@ -9,6 +9,10 @@ struct SubPostsView: View {
     /// The reply tapped in the classic preview block, if any: the page opens
     /// scrolled to it and lights it up, as upstream does.
     var targetSubId: Int64? = nil
+    /// Who wrote the thread, who may delete any reply in it; and the
+    /// forum's name, which deleting one asks for.
+    var threadAuthorId: Int64? = nil
+    var forumName: String = ""
 
     @EnvironmentObject private var account: AccountModel
     @ObservedObject private var settings = SettingsStore.shared
@@ -22,6 +26,7 @@ struct SubPostsView: View {
     @State private var viewerRequest: ViewerRequest?
     @State private var highlightedId: Int64?
     @State private var didLocate = false
+    @State private var confirmDelete: SubPostModel?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -60,6 +65,10 @@ struct SubPostsView: View {
                     threadId: threadId,
                     postId: post.id,
                     isAgreed: agreedPosts.contains(sub.id),
+                    canDelete: account.isSignedIn
+                        && (sub.author?.id == account.session?.uidValue
+                            || (threadAuthorId != nil && threadAuthorId == account.session?.uidValue)),
+                    onDelete: { confirmDelete = sub },
                     onAgree: { Task { await agreeSub(sub) } },
                     onOpenImage: { images, index in
                         viewerRequest = ViewerRequest(images: images, startIndex: index)
@@ -77,6 +86,11 @@ struct SubPostsView: View {
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
+                } else if let errorMessage {
+                    LoadMoreFooter(errorMessage: errorMessage, retry: { Task { await loadMore() } })
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                 } else if !hasMore {
                     LoadMoreFooter()
                         .listRowInsets(EdgeInsets())
@@ -91,6 +105,17 @@ struct SubPostsView: View {
         .navigationTitle(post.floor > 0 ? "\(post.floor) 楼的回复" : "回复")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await reload() }
+        .opacity(isLoading && !subs.isEmpty ? 0.55 : 1)
+        .animation(OolongMotion.settle, value: isLoading)
+        .confirmationDialog(
+            "删除这条回复？",
+            isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })
+        ) {
+            Button("删除", role: .destructive) {
+                if let sub = confirmDelete { Task { await deleteSub(sub) } }
+            }
+            Button("取消", role: .cancel) { confirmDelete = nil }
+        }
         .fullScreenCover(item: $viewerRequest) { request in
             PhotoViewer(images: request.images, startIndex: request.startIndex)
         }
@@ -119,15 +144,29 @@ struct SubPostsView: View {
     }
 
     private func reload() async {
-        // The like marks are re-read with the page, not kept over it.
-        agreedPosts = []
+        // The replies stay, dimmed, until the new first page takes
+        // their place; the like marks are re-read with it when it lands.
         page = 0
-        withAnimation(OolongMotion.fadeOut) { subs = [] }
         hasMore = true
-        await loadMore()
+        await loadMore(replacing: true)
     }
 
-    private func loadMore() async {
+    /// Deletes a reply where it sits, instead of reloading the page.
+    private func deleteSub(_ sub: SubPostModel) async {
+        do {
+            try await FormAPI.shared.deleteSubPost(
+                threadId: threadId, postId: sub.id, forumId: forumId,
+                forumName: forumName,
+                ownPost: sub.author?.id == account.session?.uidValue
+            )
+            withAnimation(OolongMotion.dismiss) { subs.removeAll { $0.id == sub.id } }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        confirmDelete = nil
+    }
+
+    private func loadMore(replacing: Bool = false) async {
         guard !isLoading, hasMore else { return }
         isLoading = true
         errorMessage = nil
@@ -147,6 +186,15 @@ struct SubPostsView: View {
             )
             // The server returns the replies in its own order; the 楼中楼排序
             // setting decides the order shown, hottest first or earliest first.
+            if replacing {
+                agreedPosts = []
+                let sorted = settings.sortedSubPosts(result.posts)
+                withAnimation(OolongMotion.settle) { subs = sorted }
+                for sub in sorted where sub.hasAgree { agreedPosts.insert(sub.id) }
+                page = next
+                hasMore = result.page.hasMore && !sorted.isEmpty
+                return
+            }
             let fresh = settings.sortedSubPosts(result.posts.filter { sub in !subs.contains { $0.id == sub.id } })
             withAnimation(OolongMotion.settle) { subs.append(contentsOf: fresh) }
             for sub in fresh where sub.hasAgree { agreedPosts.insert(sub.id) }

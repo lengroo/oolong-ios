@@ -4,6 +4,14 @@ import UIKit
 /// Every form-stack endpoint the Android app uses, ported one method at a time from the
 /// corresponding RemoteDataSource: the same parameters, the same sign/sig choice, the same
 /// literal "null" values where upstream sends them.
+extension Notification.Name {
+    /// A thread was stored or taken out of the store, from wherever it
+    /// happened, for a store list still open underneath to follow. The
+    /// userInfo carries `threadId` and, when stored, `markPostId` — the
+    /// post it is now read up to; no mark means it left the store.
+    static let threadStoreChanged = Notification.Name("oolong.threadStoreChanged")
+}
+
 final class FormAPI {
     static let shared = FormAPI()
 
@@ -306,6 +314,10 @@ final class FormAPI {
     func addStore(threadId: Int64, postId: Int64) async throws {
         let json = "[{\"pid\":\"" + String(postId) + "\",\"status\":1,\"tid\":\"" + String(threadId) + "\"}]"
         _ = try await client.postForm(.form, path: "c/c/post/addstore", params: [("data", json)])
+        NotificationCenter.default.post(
+            name: .threadStoreChanged, object: nil,
+            userInfo: ["threadId": threadId, "markPostId": postId]
+        )
     }
 
     /// Removes the thread from the store; without a forum the store page sends fid as "null".
@@ -318,6 +330,10 @@ final class FormAPI {
         ]
         if let tbs { business.append(("tbs", tbs)) }
         _ = try await client.postForm(.form, path: "c/c/post/rmstore", params: business, includeTbs: tbs == nil)
+        NotificationCenter.default.post(
+            name: .threadStoreChanged, object: nil,
+            userInfo: ["threadId": threadId]
+        )
     }
 
     /// A page of the account's stored threads.
@@ -465,6 +481,22 @@ final class FormAPI {
         ]
         if let tbs { business.append(("tbs", tbs)) }
         _ = try await client.postForm(.form, path: "c/c/bawu/delpost", params: business, includeTbs: tbs == nil)
+    }
+
+    /// Deletes a reply inside a floor, with the parameters upstream
+    /// sends for one: isfloor 1, src 3, and delete_my_post for one's own.
+    func deleteSubPost(threadId: Int64, postId: Int64, forumId: Int64, forumName: String, ownPost: Bool) async throws {
+        var business: [(String, String)] = [
+            ("fid", String(forumId)),
+            ("word", forumName),
+            ("z", String(threadId)),
+            ("pid", String(postId)),
+            ("isfloor", "1"),
+            ("src", "3"),
+            ("is_vipdel", ownPost ? "0" : "1"),
+        ]
+        if ownPost { business.append(("delete_my_post", "1")) }
+        _ = try await client.postForm(.form, path: "c/c/bawu/delpost", params: business)
     }
 
     func deleteThread(threadId: Int64, forumId: Int64, tbs: String? = nil) async throws {

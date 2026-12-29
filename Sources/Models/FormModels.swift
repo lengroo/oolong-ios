@@ -232,7 +232,7 @@ struct ThreadStoreResult {
         threads = JSONBody.array(object["thread_list"]).compactMap { item in
             let id = JSONBody.int64(item["thread_id"])
             guard id != 0 else { return nil }
-            return ThreadSummary(
+            var thread = ThreadSummary(
                 id: id,
                 title: JSONBody.string(item["title"]),
                 replyNum: JSONBody.int(item["reply_num"]),
@@ -247,6 +247,15 @@ struct ThreadStoreResult {
                 forumId: JSONBody.int64(item["forum_id"]),
                 forumName: JSONBody.string(item["forum_name"])
             )
+            // The mark the thread was stored read up to, and what came
+            // after it — the same fields upstream's StoredThread reads.
+            thread.storeMarkPostId = JSONBody.int64(item["mark_pid"])
+            thread.storeMaxPostId = JSONBody.int64(item["max_pid"])
+            thread.storeNewPostCount = JSONBody.int(item["count"])
+            if thread.firstPostId == 0 {
+                thread.firstPostId = JSONBody.int64(item["first_post_id"])
+            }
+            return thread
         }
     }
 }
